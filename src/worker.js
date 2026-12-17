@@ -5,6 +5,7 @@
 import { parse, convertToHwpx, markdownToHwpx, diffBlocks, VERSION } from "kordoc";
 import { blocksToDocx } from "./convert/docx-writer.js";
 import { docxToHwpx, applyDocxRuns } from "./convert/docx-to-hwpx.js";
+import { hwpxToDocx } from "./convert/hwpx-to-docx.js";
 
 const MIME = {
   hwp: "application/x-hwp",
@@ -69,19 +70,29 @@ async function open(name, bytes) {
     warnings: (src.warnings || []).map((w) => w.message || String(w)), ms: Math.round(now() - t0),
   });
 
+  let hwpx = type === "hwpx" ? bytes : null; // formatted HWPX, the source of the DOCX tab
   if (type === "hwp") {
     tabs.push(await makeTab("hwpx", "HWPX", "hwpx", async () => {
       const r = await convertToHwpx(bytes);
+      if (r.mode === "preserve") hwpx = r.data;
       return { bytes: r.data, mode: r.mode, warnings: r.warnings, note: r.mode === "preserve" ? "서식 보존 변환" : "글·표만 옮김" };
     }));
   }
   if (type === "hwp" || type === "hwpx") {
-    tabs.push(await makeTab("docx", "DOCX", "docx", async () => ({
-      bytes: new Uint8Array(await blocksToDocx(src.blocks, { title: base, sourceType: type })), note: "구조 변환(docbridge)",
-      warnings: hasNestedTable(src.blocks)
-        ? ["표 안의 표는 DOCX 파일에 들어 있지만, 미리보기에 쓰는 kordoc DOCX 읽기가 셀 안의 표를 읽지 못해 여기서는 빠져 보입니다."]
-        : [],
-    })));
+    tabs.push(await makeTab("docx", "DOCX", "docx", async () => {
+      const nested = hasNestedTable(src.blocks)
+        ? ["표 안의 표는 DOCX 파일에 표로 들어 있지만, 미리보기에 쓰는 kordoc DOCX 읽기가 셀 안의 표를 읽지 못해 여기서는 바깥 칸의 글로 보입니다."]
+        : [];
+      if (hwpx) {
+        try {
+          const headings = src.blocks.filter((b) => b.type === "heading").map((b) => ({ text: b.text, level: b.level }));
+          return { bytes: await hwpxToDocx(hwpx, { title: base, headings }), note: "서식 보존 변환(docbridge)", warnings: nested };
+        } catch (e) {
+          nested.push(`서식 보존 변환에 실패해 구조 변환으로 만들었습니다: ${e?.message || e}`);
+        }
+      }
+      return { bytes: new Uint8Array(await blocksToDocx(src.blocks, { title: base, sourceType: type })), note: "구조 변환(docbridge)", warnings: nested };
+    }));
   }
   if (type === "docx") {
     tabs.push(await makeTab("hwpx", "HWPX", "hwpx", async () => {
@@ -104,35 +115,46 @@ async function open(name, bytes) {
   return { name, base, type, version: VERSION, totalMs: Math.round(now() - t0), tabs };
 }
 
-// Formats store the same list differently: DOCX keeps list items, kordoc's HWPX
-// writer turns them into paragraphs that start with "- " or "1. ". Compare on a
-// normalized copy (one entry per block, same order) so only real content
-// changes show up as differences.
+// Compare text, line by line. Formats store the same content differently: lists
+// are list items in DOCX but "- " / "1. " paragraphs from kordoc's HWPX writer,
+// and kordoc unframes layout tables when it reads HWP/HWPX but keeps them as
+// tables when it reads DOCX. So every block becomes its text lines (table cells
+// in reading order, list markers dropped), each remembering the top-level block
+// it came from, and the line pairs are mapped back to block indices for the view.
 const MARKER = /^\s*([-*•·▪◦○●■□※]|\d+[.)]|[가-하][.)]|[①-⑳])\s+/;
-function forDiff(blocks) {
-  return blocks.map((b) => {
-    if (b.type === "list") return { type: "paragraph", text: (b.text || "").replace(MARKER, "") };
-    if (b.type === "paragraph" && MARKER.test(b.text || "")) return { ...b, text: b.text.replace(MARKER, "") };
-    return b;
+function lines(blocks, top, out = []) {
+  const put = (t, i) => {
+    t = (t || "").replace(/\\\$/g, "$").replace(MARKER, "").trim();
+    if (t) out.push({ e: { type: "paragraph", text: t }, i });
+  };
+  blocks.forEach((b, k) => {
+    const i = top ?? k;
+    if (b.type === "table" && b.table) {
+      for (const row of b.table.cells) for (const c of row) {
+        if (c.blocks?.length) lines(c.blocks, i, out);
+        else for (const t of (c.text || "").split("\n")) put(t, i);
+      }
+    } else if (b.type === "image") out.push({ e: { type: "image", text: "" }, i });
+    else for (const t of (b.text || "").split("\n")) put(t, i);
+    if (b.children) lines(b.children, i, out);
   });
+  return out;
 }
 
 function diff(aKey, bKey) {
   const a = current?.tabs.get(aKey), b = current?.tabs.get(bKey);
   if (!a?.blocks || !b?.blocks) throw new Error("비교할 수 없는 탭입니다");
-  const na = forDiff(a.blocks), nb = forDiff(b.blocks);
-  const res = diffBlocks(na, nb);
-  const ia = new Map(na.map((x, i) => [x, i]));
-  const ib = new Map(nb.map((x, i) => [x, i]));
-  return {
-    stats: res.stats,
-    pairs: res.diffs.map((d) => ({
-      type: d.type,
-      a: d.before ? ia.get(d.before) ?? null : null,
-      b: d.after ? ib.get(d.after) ?? null : null,
-      similarity: d.similarity,
-    })),
-  };
+  const la = lines(a.blocks), lb = lines(b.blocks);
+  const res = diffBlocks(la.map((x) => x.e), lb.map((x) => x.e));
+  const ia = new Map(la.map((x) => [x.e, x.i])), ib = new Map(lb.map((x) => [x.e, x.i]));
+  const pairs = [];
+  for (const d of res.diffs) {
+    const p = { type: d.type, a: d.before ? ia.get(d.before) ?? null : null, b: d.after ? ib.get(d.after) ?? null : null, similarity: d.similarity };
+    const last = pairs[pairs.length - 1];
+    if (last && last.type === p.type && last.a === p.a && last.b === p.b) continue; // several lines of one block
+    pairs.push(p);
+  }
+  return { stats: res.stats, pairs };
 }
 
 self.onmessage = async (ev) => {

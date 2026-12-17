@@ -13,6 +13,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import puppeteer from "puppeteer-core";
 import { parse, validateHwpx } from "kordoc";
+import { unzipSync, strFromU8 } from "fflate";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dist = path.join(root, "dist");
@@ -101,6 +102,14 @@ for (const sample of samples) {
     if (f.endsWith(".docx") || f.endsWith(".hwpx")) {
       const r = await parse(buf);
       check(r.success && r.blocks.length > 0, `download ${f}: reparses as ${r.fileType}, ${r.blocks?.length} blocks`);
+      // HWP/HWPX -> DOCX keeps formatting: alignment, several font sizes, and tables inside cells
+      if (!sample.endsWith(".docx") && f.endsWith(".docx")) {
+        const xml = strFromU8(unzipSync(bytes)["word/document.xml"]);
+        const aligned = /<w:jc w:val="(center|right|both)"\/>/.test(xml);
+        const sizes = new Set([...xml.matchAll(/<w:sz w:val="(\d+)"\/>/g)].map((m) => m[1])).size;
+        const nested = /<w:tc>(?:(?!<\/w:tc>)[\s\S])*<w:tbl>/.test(xml);
+        check(aligned && sizes > 1 && nested, `download ${f}: keeps alignment (${aligned}), ${sizes} font sizes, nested tables (${nested})`);
+      }
       // DOCX -> HWPX keeps run formatting and sizes (sample.docx has a bold run and a 14 pt heading)
       if (sample.endsWith(".docx") && f.endsWith(".hwpx")) {
         const bold = r.blocks.some((b) => b.spans?.some((s) => s.bold) && !b.spans.every((s) => s.bold));

@@ -40,8 +40,8 @@ export function parseXml(src) {
   return root;
 }
 
-const kids = (el, name) => (el ? el.kids.filter((k) => typeof k === "object" && (!name || k.name === name)) : []);
-const kid = (el, name) => el?.kids.find((k) => typeof k === "object" && k.name === name);
+export const kids = (el, name) => (el ? el.kids.filter((k) => typeof k === "object" && (!name || k.name === name)) : []);
+export const kid = (el, name) => el?.kids.find((k) => typeof k === "object" && k.name === name);
 const val = (el, a = "w:val") => el?.attrs[a];
 const num = (el, a) => { const v = el?.attrs[a]; return v == null || v === "" || isNaN(+v) ? undefined : +v; };
 const on = (el) => (el ? !/^(0|false|off)$/i.test(val(el) ?? "1") : undefined);
