@@ -10,10 +10,11 @@ import http from "node:http";
 import { readFile, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import puppeteer from "puppeteer-core";
 import { parse, validateHwpx } from "kordoc";
 
-const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dist = path.join(root, "dist");
 const out = path.join(root, "test-output");
 const shots = !!process.env.SHOTS;
@@ -94,6 +95,12 @@ for (const sample of samples) {
     if (f.endsWith(".docx") || f.endsWith(".hwpx")) {
       const r = await parse(buf);
       check(r.success && r.blocks.length > 0, `download ${f}: reparses as ${r.fileType}, ${r.blocks?.length} blocks`);
+      // DOCX -> HWPX keeps run formatting and sizes (sample.docx has a bold run and a 14 pt heading)
+      if (sample.endsWith(".docx") && f.endsWith(".hwpx")) {
+        const bold = r.blocks.some((b) => b.spans?.some((s) => s.bold) && !b.spans.every((s) => s.bold));
+        const sized = r.blocks.some((b) => b.type === "heading" && b.style?.fontSize !== 10);
+        check(bold && sized, `download ${f}: keeps run-level bold (${bold}) and font sizes (${sized})`);
+      }
     }
     if (f.endsWith(".md")) check(bytes.length > 0, `download ${f}: ${bytes.length} bytes`);
   }

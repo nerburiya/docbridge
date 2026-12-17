@@ -31,6 +31,7 @@ SHOTS=1 npm test  # test-output/ 에 화면 캡처 저장
   - `open`: 원본을 `parse()`하고, 형식별로 변환한 뒤, **만든 파일을 다시 `parse()`해서** 그 블록으로 탭을 만든다. 미리보기가 실제 내보낼 파일 내용과 같도록 하려는 것이다. 이 원칙은 지킨다.
   - `diff`: `forDiff()`로 목록 표현 차이(목록 항목 ↔ "- " 문단)를 정규화한 뒤 kordoc `diffBlocks`로 비교하고, 블록 위치(index) 쌍을 돌려준다.
 - `src/convert/docx-writer.js`: kordoc IRBlock[] → DOCX. kordoc에는 DOCX 쓰기 기능이 없어서 직접 만들었다. 제목, 문단 서식(굵게·기울임·밑줄·취소선), 목록, 병합 셀과 셀 안의 표, 그림을 옮긴다. 쪽 설정은 한글 기본값에 가까운 A4다.
+- `src/convert/docx-to-hwpx.js`: DOCX → HWPX 서식 보존 변환. DOCX XML을 직접 읽고(작은 XML 읽기 함수 포함, 작업 스레드에는 DOMParser가 없다) HWPX 본문과 글자·문단 모양을 쓴다. 범위는 "알려진 한계" 2.
 - `src/render/blocks-html.js`: IRBlock[] → 미리보기 HTML. 최상위 블록마다 `.blk[data-i]`로 감싸 비교 표시에 쓴다.
 - `build.mjs`: 앱(`app.js`)과 작업 스레드(`worker.js`)를 따로 번들링한다. Node 모듈 대체는 작업 스레드에만 적용한다.
 
@@ -51,8 +52,8 @@ kordoc(4.25.97, 버전 고정)은 Node 전용으로 배포된다. `build.mjs`가
 
 ## 알려진 한계
 
-1. **DOCX 부분 서식**: kordoc DOCX 읽기는 문단 안에 굵은 글자가 하나라도 있으면 문단 전체에 `style.bold`를 붙인다(`collectInline`). 그래서 DOCX 원본 미리보기에서 문단 전체가 굵게 보일 수 있다. 런(run) 단위 spans를 직접 뽑아야 한다.
-2. **DOCX → HWPX는 Markdown을 거친다**: 글, 제목, 목록, 표(병합 포함)는 옮겨지지만 글꼴, 글자 크기, 정렬, 표 너비, 쪽 설정은 kordoc 기본 서식으로 바뀐다. 목록은 "- ", "1. "로 시작하는 문단이 된다.
+1. **DOCX 부분 서식**: kordoc DOCX 읽기는 문단 안에 굵은 글자가 하나라도 있으면 문단 전체에 `style.bold`를 붙인다(`collectInline`). 그래서 DOCX 원본 미리보기에서 문단 전체가 굵게 보이고, 원본 ↔ HWPX 비교에서 그 문단이 "달라짐"으로 나온다(HWPX 쪽이 맞다). `docx-to-hwpx.js`의 `readDocx()`가 이미 런 단위로 읽으므로 이것으로 spans를 만들면 된다.
+2. **DOCX → HWPX 서식 보존의 범위**: `src/convert/docx-to-hwpx.js`가 DOCX XML(document, styles, numbering, theme)을 직접 읽어 HWPX 본문을 쓴다. 런 서식(굵게·기울임·밑줄·취소선·크기·글꼴·색), 문단 정렬·들여쓰기·간격·줄 간격, 쪽 나눔, 제목 수준, 표 열 너비·행 높이·병합·세로 정렬·중첩 표, 쪽 크기·방향·여백을 옮긴다. 그림·글상자는 아직 옮기지 않고 경고만 띄운다. 셀 음영, 실선 외 테두리, 머리말·꼬리말, 각주도 아직이다. 목록 번호는 "1. ", "• " 같은 글자로 들어간다. Word 줄 간격 1배(240)는 한글 160%로 비례 환산한다(실측 보정 필요). 패키지 뼈대(header.xml 기본 글꼴·테두리, secPr)는 `markdownToHwpx`로 만든 것을 쓰고, 실패하면 작업 스레드가 Markdown 경유로 대신 만든다.
 3. **kordoc DOCX 읽기는 셀 안의 표를 읽지 못하고, 빈 열을 없앤다**: HWP → DOCX 파일에는 중첩 표가 들어 있지만(LibreOffice로 확인함) DOCX 탭 미리보기에서는 빠져 보인다. 작업 스레드가 이 경우 경고를 붙인다.
 4. **글자 크기 단위**: kordoc은 HWP 5의 `fontSize`를 0.1pt 단위(10pt → 100)로, HWPX와 DOCX는 pt로 준다. `blocksToDocx(blocks, { sourceType })`가 맞춰 준다.
 5. **미리보기는 구조 기준**이다. 쪽 배치, 글꼴, 줄 간격은 보여 주지 않는다.
@@ -61,7 +62,7 @@ kordoc(4.25.97, 버전 고정)은 Node 전용으로 배포된다. `build.mjs`가
 
 ## 다음 단계 (우선순위 순)
 
-1. **DOCX → HWPX 서식 보존**: Markdown 경로 대신 IRBlock(또는 DOCX XML)에서 HWPX를 직접 쓴다. 글자 모양(굵게, 크기, 글꼴), 문단 정렬, 표 열 너비, 쪽 여백부터 옮긴다. kordoc의 `HwpxSession`/`openHwpxDocument`나 hwpx-js를 검토한다.
+1. **DOCX → HWPX 남은 서식**: 그림(BinData + `hp:pic`), 셀 음영·테두리, 머리말·꼬리말. 한계 2 참고.
 2. **DOCX 런 단위 서식 읽기**: 한계 1을 해결한다. DOCX의 `word/document.xml`에서 `w:r`/`w:rPr`를 직접 읽어 spans를 만든다.
 3. **정밀 미리보기 탭**: HWP/HWPX는 rhwp(`@rhwp/core`, Rust+WASM, Canvas/SVG 렌더), DOCX는 docx-preview로 실제 쪽 모양을 그린다. 무거우니 탭을 열 때 불러온다(lazy load).
 4. **HWP 바이너리 저장**: kordoc `hwpxToHwp`는 rhwp WASM(풀면 약 32MB)이 필요하다. lazy load로 붙인다.

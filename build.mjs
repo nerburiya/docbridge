@@ -9,9 +9,10 @@ import * as esbuild from "esbuild";
 import { createRequire, builtinModules } from "node:module";
 import { cp, mkdir, rm } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
-const root = path.dirname(new URL(import.meta.url).pathname);
+const root = path.dirname(fileURLToPath(import.meta.url));
 const dist = path.join(root, "dist");
 const serve = process.argv.includes("--serve");
 

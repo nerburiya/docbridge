@@ -4,6 +4,7 @@
 
 import { parse, convertToHwpx, markdownToHwpx, diffBlocks, VERSION } from "kordoc";
 import { blocksToDocx } from "./convert/docx-writer.js";
+import { docxToHwpx } from "./convert/docx-to-hwpx.js";
 
 const MIME = {
   hwp: "application/x-hwp",
@@ -74,9 +75,17 @@ async function open(name, bytes) {
     })));
   }
   if (type === "docx") {
-    tabs.push(await makeTab("hwpx", "HWPX", "hwpx", async () => ({
-      bytes: new Uint8Array(await markdownToHwpx(src.markdown)), note: "Markdown 경유 변환(kordoc 기본 서식)",
-    })));
+    tabs.push(await makeTab("hwpx", "HWPX", "hwpx", async () => {
+      try {
+        const r = await docxToHwpx(bytes);
+        return { bytes: r.data, warnings: r.warnings, note: "서식 보존 변환(docbridge)" };
+      } catch (e) {
+        return {
+          bytes: new Uint8Array(await markdownToHwpx(src.markdown)), note: "Markdown 경유 변환(kordoc 기본 서식)",
+          warnings: [`서식 보존 변환에 실패해 Markdown 경유로 만들었습니다: ${e?.message || e}`],
+        };
+      }
+    }));
   }
 
   const mdBytes = new TextEncoder().encode(src.markdown);
