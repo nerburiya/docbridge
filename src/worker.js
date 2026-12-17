@@ -4,7 +4,7 @@
 
 import { parse, convertToHwpx, markdownToHwpx, diffBlocks, VERSION } from "kordoc";
 import { blocksToDocx } from "./convert/docx-writer.js";
-import { docxToHwpx } from "./convert/docx-to-hwpx.js";
+import { docxToHwpx, applyDocxRuns } from "./convert/docx-to-hwpx.js";
 
 const MIME = {
   hwp: "application/x-hwp",
@@ -23,7 +23,15 @@ const now = () => performance.now();
 async function reread(bytes) {
   const r = await parse(ab(bytes));
   if (!r.success) throw new Error(r.error || "다시 읽기 실패");
+  if (r.fileType === "docx") runsOrWarn(bytes, r);
   return r;
+}
+
+// kordoc reads DOCX formatting per paragraph; put back per-run formatting
+function runsOrWarn(bytes, r) {
+  try { applyDocxRuns(bytes, r.blocks); } catch (e) {
+    (r.warnings ||= []).push(`글자 단위 서식을 읽지 못했습니다: ${e?.message || e}`);
+  }
 }
 
 async function makeTab(key, label, ext, produce) {
@@ -51,6 +59,7 @@ async function open(name, bytes) {
   const src = await parse(ab(bytes));
   if (!src.success) throw new Error(`${name}: 읽을 수 없습니다 (${src.error})`);
   const type = src.fileType; // trust parse(), detectFormat() reports DOCX as hwpx
+  if (type === "docx") runsOrWarn(bytes, src);
   const base = name.replace(/\.[^.]+$/, "");
   const tabs = [];
 

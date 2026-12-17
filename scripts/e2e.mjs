@@ -82,6 +82,12 @@ for (const sample of samples) {
   await page.waitForFunction(() => document.querySelectorAll("#stats .chip").length === 4, { timeout: 30000 });
   const stats = await page.$eval("#stats", (s) => s.innerText.replace(/\s+/g, " "));
   check(true, `compare ${await page.$eval("#left", (s) => s.selectedOptions[0].text)} ↔ ${await page.$eval("#right", (s) => s.selectedOptions[0].text)}: ${stats}`);
+  // DOCX original shows run-level formatting, so it lines up with its HWPX (sample.docx has one partly bold paragraph)
+  if (sample.endsWith(".docx")) {
+    const partBold = await page.$$eval("strong", (ss) => ss.some((s) => s.closest(".blk") && s.closest(".blk").innerText.trim().length > s.innerText.length + 5));
+    const changed = /달라짐 0/.test(stats);
+    check(partBold && changed, `docx original keeps run-level bold (${partBold}), compare has no changed blocks (${changed})`);
+  }
   if (shots) await page.screenshot({ path: path.join(out, `${sample}-compare.png`) });
 
   // Validate the downloaded files outside the browser

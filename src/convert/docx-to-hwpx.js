@@ -241,7 +241,7 @@ function readPara(p, ctx) {
   const baseR = { ...ctx.styles.defaults.r, ...st.r };
   const para = { kind: "p", pp, runs: [], heading: headingLevel(st.names, pp.outline), pageBreak: !!pp.pageBreak };
   collectRuns(p, ctx, baseR, para.runs, para);
-  if (marker?.text) para.runs.unshift({ props: para.runs[0]?.props || baseR, text: marker.text });
+  if (marker?.text) para.runs.unshift({ props: para.runs[0]?.props || baseR, text: marker.text, marker: true });
   para.empty = { props: baseR };
   return para;
 }
@@ -477,4 +477,54 @@ export async function docxToHwpx(bytes) {
   for (const [name, data] of Object.entries(z)) if (!name.endsWith("/")) files[name] = name === "mimetype" ? [data, { level: 0 }] : data;
   const warnings = doc.images ? [`그림·글상자 ${doc.images}개는 아직 HWPX로 옮기지 않습니다.`] : [];
   return { data: zipSync(files), warnings };
+}
+
+// ---------- run-level formatting for kordoc's DOCX blocks ----------
+// kordoc's DOCX reader marks a whole paragraph bold if any run is bold. Re-read
+// the runs here and fix the blocks in place: uniform formatting goes to
+// block.style, mixed formatting to block.spans (as kordoc's HWPX reader does,
+// so the compare view lines the two up). Blocks are matched by text, in order.
+const FLAGS = ["bold", "italic", "underline", "strike"];
+const squash = (s) => (s || "").replace(/\\\$/g, "$").replace(/\s+/g, "");
+
+export function applyDocxRuns(bytes, blocks) {
+  const paras = readDocx(bytes).blocks.filter((b) => b.kind === "p");
+  let at = 0;
+  const visit = (b) => {
+    if (b.type === "paragraph" || b.type === "heading" || b.type === "list") fix(b);
+    b.children?.forEach(visit);
+  };
+  const fix = (b) => {
+    const want = squash(b.text);
+    if (!want) return;
+    for (let i = at; i < Math.min(paras.length, at + 30); i++) {
+      const runs = paras[i].runs.filter((r) => !r.marker && r.text);
+      const body = runs.map((r) => r.text).join("");
+      if (!squash(body) || !want.endsWith(squash(body))) continue;
+      at = i + 1;
+      // kordoc keeps the text as is; only use the runs when they spell it exactly
+      if (!b.text.endsWith(body)) return;
+      const spans = [];
+      const prefix = b.text.slice(0, b.text.length - body.length); // list number kordoc put in the text
+      if (prefix) spans.push({ text: prefix });
+      for (const r of runs) {
+        const sp = { text: r.text };
+        for (const f of FLAGS) if (r.props[f]) sp[f] = true;
+        const last = spans[spans.length - 1];
+        if (last && FLAGS.every((f) => !!last[f] === !!sp[f])) last.text += sp.text;
+        else spans.push(sp);
+      }
+      const style = { ...(b.style || {}) };
+      for (const f of FLAGS) delete style[f];
+      const uniform = spans.length === 1 || spans.every((s) => FLAGS.every((f) => !!s[f] === !!spans[spans.length - 1][f]));
+      if (uniform) {
+        for (const f of FLAGS) if (spans[spans.length - 1][f]) style[f] = true;
+        delete b.spans;
+      } else b.spans = spans;
+      if (Object.keys(style).length) b.style = style; else delete b.style;
+      return;
+    }
+  };
+  blocks.forEach(visit);
+  return blocks;
 }
