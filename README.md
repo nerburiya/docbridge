@@ -1,0 +1,65 @@
+# 문서 브릿지 (docbridge)
+
+설치 없이 브라우저에서 **HWP · HWPX · DOCX** 문서를 열고, 다른 형식으로 바꾸고, 원본과 나란히 비교하는 도구입니다.
+서버가 없습니다. 파일은 사용자의 브라우저 안에서만 처리되므로 GitHub Pages 같은 정적 호스팅에 그대로 올릴 수 있습니다.
+
+## 할 수 있는 것
+
+| 열 수 있는 형식 | 만들어지는 탭 |
+| --- | --- |
+| HWP | 원본 · HWPX(서식 보존 변환) · DOCX · Markdown |
+| HWPX | 원본 · DOCX · Markdown |
+| DOCX | 원본 · HWPX · Markdown |
+
+- **탭 보기**: 문서 하나를 여러 형식으로 바꾼 결과를 탭으로 오가며 봅니다.
+- **다시 읽은 결과**: 변환 탭의 미리보기는 실제로 만든 파일을 다시 읽어서 그립니다. 내보낸 파일에서 빠진 내용이 있으면 화면에도 드러납니다.
+- **나란히 비교**: 두 탭을 좌우로 띄우고, 같음 · 달라짐 · 한쪽에만 있음을 색으로 표시합니다. 스크롤이 함께 움직이고 "다음 차이"로 건너뛸 수 있습니다.
+- **내려받기**: 탭마다 그 형식의 파일로 저장합니다.
+
+미리보기는 문서 구조(글 · 표 · 목록 · 그림) 기준입니다. 쪽 배치와 글꼴까지 똑같이 보여 주지는 않습니다.
+
+## 로컬에서 실행
+
+Node.js 20 이상이 필요합니다.
+
+```sh
+npm install
+npm run dev      # http://127.0.0.1:8000 , 파일을 고치면 다시 빌드
+npm run build    # dist/ 에 배포용 파일 생성
+npm test         # 헤드리스 Chrome으로 전체 흐름 시험 (빌드 후 실행)
+```
+
+`npm test`가 Chrome을 못 찾으면 `CHROME_PATH=/Chrome/실행파일/경로 npm test`로 지정하세요.
+`SHOTS=1 npm test`로 실행하면 화면 캡처가 `test-output/`에 저장됩니다.
+
+## GitHub Pages에 올리기
+
+1. 이 폴더를 GitHub 저장소로 올립니다 (기본 브랜치 `main`).
+2. 저장소의 **Settings → Pages → Build and deployment → Source**를 **GitHub Actions**로 바꿉니다.
+3. `main`에 푸시하면 `.github/workflows/pages.yml`이 빌드해서 배포합니다. 주소는 `https://<계정>.github.io/<저장소>/`입니다.
+
+배포 결과물은 약 7MB입니다(대부분 작업 스레드의 kordoc). GitHub Pages 한도(사이트 1GB, 월 대역폭 100GB 소프트 한도) 안에 넉넉히 들어갑니다.
+GitHub Pages는 상업용 서비스 운영에는 쓸 수 없으니, 유료화할 계획이면 다른 정적 호스팅으로 옮기세요.
+
+## 폴더 구조
+
+```
+src/
+  index.html, style.css, app.js   화면 (탭, 비교, 내려받기)
+  worker.js                       문서 처리 (Web Worker 안에서 kordoc 실행)
+  convert/docx-writer.js          kordoc 구조 → DOCX (docx 라이브러리)
+  render/blocks-html.js           kordoc 구조 → 미리보기 HTML
+shims/                            kordoc을 브라우저에서 돌리기 위한 Node 모듈 대체품
+samples/                          시험용 문서
+scripts/e2e.mjs                   브라우저 자동 시험
+build.mjs                         esbuild 빌드 설정
+CLAUDE.md                         Claude Code용 프로젝트 안내
+```
+
+## 사용한 오픈소스
+
+- [kordoc](https://github.com/chrisryugj/kordoc) (MIT) — HWP · HWPX · DOCX 읽기, HWPX 쓰기, 문서 비교
+- [docx](https://github.com/dolanmiu/docx) (MIT) — DOCX 쓰기
+- [fflate](https://github.com/101arrowz/fflate), [pako](https://github.com/nodeca/pako) — 브라우저용 압축 해제
+
+라이선스는 아직 정하지 않았습니다. 공개 저장소로 올릴 거라면 `LICENSE` 파일을 추가하세요.

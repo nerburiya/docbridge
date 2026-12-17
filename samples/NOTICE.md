@@ -1,0 +1,7 @@
+# 샘플 파일 출처
+
+- `textbox-nested.hwp`, `textbox-nested.hwpx`, `licbyl-18010101.hwpx`:
+  [kordoc](https://github.com/chrisryugj/kordoc) 저장소의 `tests/fixtures/` 파일입니다. MIT License, Copyright 2026 chrisryugj.
+- `sample.docx`: 이 프로젝트에서 시험용으로 만든 파일입니다.
+
+이 파일들은 빌드할 때 `dist/samples/`로 복사되어 화면의 "샘플로 시험하기" 메뉴와 `npm test`에서 쓰입니다.

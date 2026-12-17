@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>문서 브릿지 — HWP · HWPX · DOCX 변환과 비교</title>
+  <meta name="description" content="설치 없이 브라우저에서 HWP, HWPX, DOCX 문서를 열고 서로 변환해 나란히 비교합니다. 파일은 기기 밖으로 나가지 않습니다.">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <h1>문서 브릿지</h1>
+      <p>HWP · HWPX · DOCX를 브라우저에서 바로 변환하고 비교합니다</p>
+    </div>
+    <div class="actions">
+      <label class="btn primary">
+        파일 열기
+        <input id="file" type="file" accept=".hwp,.hwpx,.docx" hidden>
+      </label>
+      <select id="sample" aria-label="샘플 문서">
+        <option value="">샘플로 시험하기</option>
+        <option value="textbox-nested.hwp">HWP · 결재란 표</option>
+        <option value="licbyl-18010101.hwpx">HWPX · 법령 별지 서식</option>
+        <option value="sample.docx">DOCX · 사업 계획서</option>
+      </select>
+    </div>
+  </header>
+
+  <main>
+    <section id="empty" class="drop">
+      <div class="drop-inner">
+        <strong>여기에 문서를 끌어다 놓으세요</strong>
+        <span>.hwp · .hwpx · .docx — 파일은 이 브라우저 안에서만 처리되고 서버로 보내지 않습니다</span>
+      </div>
+    </section>
+
+    <section id="doc" hidden>
+      <div class="docbar">
+        <div class="docinfo"><span id="docname"></span><span id="docmeta" class="muted"></span></div>
+        <div class="modes" role="group" aria-label="보기 방식">
+          <button id="mode-single" class="seg on" type="button">한 화면</button>
+          <button id="mode-compare" class="seg" type="button">나란히 비교</button>
+        </div>
+      </div>
+
+      <div id="single">
+        <nav id="tabs" class="tabs" role="tablist"></nav>
+        <div class="toolbar">
+          <span id="tabnote" class="muted"></span>
+          <button id="download" class="btn" type="button">내려받기</button>
+        </div>
+        <ul id="warnings" class="warnings" hidden></ul>
+        <article id="pane" class="paper"></article>
+      </div>
+
+      <div id="compare" hidden>
+        <div class="cmpbar">
+          <select id="left" aria-label="왼쪽 문서"></select>
+          <span class="vs">↔</span>
+          <select id="right" aria-label="오른쪽 문서"></select>
+          <div id="stats" class="stats"></div>
+          <button id="next" class="btn" type="button">다음 차이 ↓</button>
+        </div>
+        <div class="split">
+          <article id="paneL" class="paper"></article>
+          <article id="paneR" class="paper"></article>
+        </div>
+        <p class="legend"><span class="k removed"></span>왼쪽에만 있음 <span class="k added"></span>오른쪽에만 있음 <span class="k modified"></span>내용이 달라짐</p>
+      </div>
+    </section>
+
+    <div id="busy" class="busy" hidden><div class="spinner"></div><span id="busytext">변환 중…</span></div>
+    <div id="toast" class="toast" hidden></div>
+  </main>
+
+  <footer class="foot muted">
+    미리보기는 문서 구조(글·표·목록·그림) 기준이며, 쪽 배치와 글꼴은 한글·Word와 다를 수 있습니다.
+    <span id="ver"></span>
+  </footer>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

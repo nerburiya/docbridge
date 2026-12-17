@@ -1,0 +1,203 @@
+import { blocksHtml } from "./render/blocks-html.js";
+
+const $ = (id) => document.getElementById(id);
+const state = { doc: null, active: "original", mode: "single", urls: [], diff: null, diffCursor: -1 };
+
+// ---- worker RPC -------------------------------------------------------------
+const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+const pending = new Map();
+let seq = 0;
+worker.onmessage = (ev) => {
+  const m = ev.data;
+  if (m.ready) { $("ver").textContent = `· kordoc ${m.version}`; return; }
+  const p = pending.get(m.id);
+  if (!p) return;
+  pending.delete(m.id);
+  m.ok ? p.resolve(m.result) : p.reject(new Error(m.error));
+};
+worker.onerror = (e) => toast("작업 스레드 오류: " + (e.message || e));
+function call(cmd, payload, transfer = []) {
+  const id = ++seq;
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    worker.postMessage({ id, cmd, ...payload }, transfer);
+  });
+}
+
+// ---- ui helpers --------------------------------------------------------------
+let toastTimer;
+function toast(msg) {
+  const t = $("toast");
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), 4000);
+}
+const busy = (on, text = "변환 중…") => { $("busy").hidden = !on; $("busytext").textContent = text; };
+const tabByKey = (k) => state.doc?.tabs.find((t) => t.key === k);
+const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+function releaseUrls() { state.urls.forEach(URL.revokeObjectURL); state.urls = []; }
+
+function renderInto(el, tab) {
+  if (!tab) { el.innerHTML = ""; return; }
+  if (tab.error) { el.innerHTML = `<p class="error">변환하지 못했습니다: ${esc(tab.error)}</p>`; return; }
+  if (tab.key === "md") { el.innerHTML = `<pre>${esc(tab.text)}</pre>`; return; }
+  el.innerHTML = blocksHtml(tab.blocks, state.urls) || `<p class="muted">내용이 없습니다</p>`;
+}
+
+// ---- open --------------------------------------------------------------------
+async function openFile(name, buffer) {
+  if (!/\.(hwp|hwpx|docx)$/i.test(name)) { toast("hwp, hwpx, docx 파일만 열 수 있습니다"); return; }
+  busy(true, `${name} 읽는 중…`);
+  try {
+    const doc = await call("open", { name, bytes: buffer }, [buffer]);
+    releaseUrls();
+    state.doc = doc; state.active = "original"; state.diff = null;
+    $("empty").hidden = true; $("doc").hidden = false;
+    $("docname").textContent = doc.name;
+    $("docmeta").textContent = `${doc.type.toUpperCase()} · ${doc.tabs.length - 1}가지 형식으로 변환 · ${doc.totalMs}ms`;
+    buildTabs(); buildCompareSelects();
+    setMode(state.mode);
+  } catch (e) {
+    toast(e.message);
+  } finally { busy(false); }
+}
+
+$("file").addEventListener("change", async (e) => {
+  const f = e.target.files?.[0];
+  if (f) await openFile(f.name, await f.arrayBuffer());
+  e.target.value = "";
+});
+$("sample").addEventListener("change", async (e) => {
+  const name = e.target.value;
+  e.target.value = "";
+  if (!name) return;
+  const res = await fetch(`samples/${name}`);
+  if (!res.ok) { toast("샘플을 불러오지 못했습니다"); return; }
+  await openFile(name, await res.arrayBuffer());
+});
+for (const ev of ["dragenter", "dragover"]) document.addEventListener(ev, (e) => { e.preventDefault(); $("empty").classList.add("over"); });
+for (const ev of ["dragleave", "drop"]) document.addEventListener(ev, (e) => { e.preventDefault(); $("empty").classList.remove("over"); });
+document.addEventListener("drop", async (e) => {
+  const f = e.dataTransfer?.files?.[0];
+  if (f) await openFile(f.name, await f.arrayBuffer());
+});
+
+// ---- single view -------------------------------------------------------------
+function buildTabs() {
+  const nav = $("tabs");
+  nav.innerHTML = "";
+  for (const t of state.doc.tabs) {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "tab"; b.role = "tab"; b.dataset.key = t.key;
+    b.innerHTML = esc(t.label) + (t.error ? ' <span class="err">!</span>' : "");
+    b.addEventListener("click", () => { state.active = t.key; showSingle(); });
+    nav.appendChild(b);
+  }
+}
+
+function showSingle() {
+  releaseUrls();
+  const tab = tabByKey(state.active);
+  for (const b of $("tabs").children) b.classList.toggle("on", b.dataset.key === state.active);
+  const bits = [];
+  if (tab.original) bits.push("원본 파일을 읽은 결과");
+  else if (tab.key !== "md") bits.push("변환한 파일을 다시 읽은 결과");
+  if (tab.note) bits.push(tab.note);
+  if (tab.ms) bits.push(`${tab.ms}ms`);
+  $("tabnote").textContent = bits.join(" · ");
+  const dl = $("download");
+  dl.disabled = !tab.bytes;
+  dl.textContent = `내려받기 (.${tab.ext})`;
+  const w = $("warnings");
+  w.hidden = !(tab.warnings && tab.warnings.length);
+  w.innerHTML = (tab.warnings || []).slice(0, 8).map((x) => `<li>${esc(x)}</li>`).join("");
+  renderInto($("pane"), tab);
+}
+
+$("download").addEventListener("click", () => {
+  const tab = tabByKey(state.active);
+  if (!tab?.bytes) return;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([tab.bytes], { type: tab.mime || "application/octet-stream" }));
+  a.download = tab.original ? state.doc.name : `${state.doc.base}.${tab.ext}`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+});
+
+// ---- compare view ------------------------------------------------------------
+const comparable = () => state.doc.tabs.filter((t) => t.blocks && !t.error);
+
+function buildCompareSelects() {
+  const opts = comparable().map((t) => `<option value="${t.key}">${esc(t.label)}</option>`).join("");
+  $("left").innerHTML = opts; $("right").innerHTML = opts;
+  const c = comparable();
+  $("left").value = c[0]?.key ?? "";
+  $("right").value = c[1]?.key ?? c[0]?.key ?? "";
+}
+
+async function showCompare() {
+  releaseUrls();
+  const a = $("left").value, b = $("right").value;
+  renderInto($("paneL"), tabByKey(a));
+  renderInto($("paneR"), tabByKey(b));
+  $("stats").innerHTML = "";
+  state.diff = null; state.diffCursor = -1;
+  if (!a || !b) return;
+  try {
+    const d = await call("diff", { a, b });
+    state.diff = d;
+    const s = d.stats;
+    $("stats").innerHTML =
+      `<span class="chip">같음 ${s.unchanged}</span>` +
+      `<span class="chip modified">달라짐 ${s.modified}</span>` +
+      `<span class="chip removed">왼쪽만 ${s.removed}</span>` +
+      `<span class="chip added">오른쪽만 ${s.added}</span>`;
+    for (const p of d.pairs) {
+      if (p.type === "unchanged") continue;
+      if (p.a != null) $("paneL").querySelector(`.blk[data-i="${p.a}"]`)?.classList.add(p.type);
+      if (p.b != null) $("paneR").querySelector(`.blk[data-i="${p.b}"]`)?.classList.add(p.type);
+    }
+    $("next").disabled = !(s.modified + s.removed + s.added);
+  } catch (e) { toast(e.message); }
+}
+
+$("left").addEventListener("change", showCompare);
+$("right").addEventListener("change", showCompare);
+
+$("next").addEventListener("click", () => {
+  const changes = (state.diff?.pairs || []).filter((p) => p.type !== "unchanged");
+  if (!changes.length) return;
+  state.diffCursor = (state.diffCursor + 1) % changes.length;
+  const p = changes[state.diffCursor];
+  document.querySelectorAll(".blk.focus").forEach((el) => el.classList.remove("focus"));
+  for (const [pane, i] of [["paneL", p.a], ["paneR", p.b]]) {
+    if (i == null) continue;
+    const el = $(pane).querySelector(`.blk[data-i="${i}"]`);
+    if (el) { el.classList.add("focus"); $(pane).scrollTop = el.offsetTop - 40; }
+  }
+});
+
+// Scroll the two panes together, proportionally
+let syncing = false;
+for (const [from, to] of [["paneL", "paneR"], ["paneR", "paneL"]]) {
+  $(from).addEventListener("scroll", () => {
+    if (syncing) return;
+    syncing = true;
+    const f = $(from), t = $(to);
+    const ratio = f.scrollTop / Math.max(1, f.scrollHeight - f.clientHeight);
+    t.scrollTop = ratio * (t.scrollHeight - t.clientHeight);
+    requestAnimationFrame(() => (syncing = false));
+  });
+}
+
+// ---- mode switch ---------------------------------------------------------------
+function setMode(mode) {
+  state.mode = mode;
+  $("mode-single").classList.toggle("on", mode === "single");
+  $("mode-compare").classList.toggle("on", mode === "compare");
+  $("single").hidden = mode !== "single";
+  $("compare").hidden = mode !== "compare";
+  if (!state.doc) return;
+  mode === "single" ? showSingle() : showCompare();
+}
+$("mode-single").addEventListener("click", () => setMode("single"));
+$("mode-compare").addEventListener("click", () => setMode("compare"));

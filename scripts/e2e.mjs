@@ -1,0 +1,108 @@
+// End-to-end check: serves dist/, drives the real UI in headless Chrome,
+// opens every sample, visits every tab, runs the compare view and downloads
+// each converted file, then validates those files with kordoc in Node.
+//
+//   npm run build && npm test
+//   CHROME_PATH=/path/to/chrome npm test     (if Chrome is not found)
+//   SHOTS=1 npm test                         (also save screenshots to test-output/)
+
+import http from "node:http";
+import { readFile, mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import path from "node:path";
+import puppeteer from "puppeteer-core";
+import { parse, validateHwpx } from "kordoc";
+
+const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+const dist = path.join(root, "dist");
+const out = path.join(root, "test-output");
+const shots = !!process.env.SHOTS;
+
+const CHROME = process.env.CHROME_PATH || [
+  "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser",
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  "C:/Program Files/Google/Chrome/Application/chrome.exe",
+].find(existsSync);
+if (!CHROME) { console.error("Chrome not found. Set CHROME_PATH."); process.exit(2); }
+if (!existsSync(path.join(dist, "index.html"))) { console.error("dist/ is missing. Run npm run build first."); process.exit(2); }
+
+const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
+const server = http.createServer(async (req, res) => {
+  const p = path.join(dist, decodeURIComponent(new URL(req.url, "http://x").pathname).replace(/\/$/, "/index.html"));
+  if (!p.startsWith(dist)) { res.writeHead(403).end(); return; }
+  let body;
+  try { body = await readFile(p); } catch { res.writeHead(404).end(); return; }
+  res.writeHead(200, { "content-type": TYPES[path.extname(p)] || "application/octet-stream" }).end(body);
+});
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+const url = `http://127.0.0.1:${server.address().port}/`;
+
+await rm(out, { recursive: true, force: true });
+await mkdir(out, { recursive: true });
+
+const browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ["--no-sandbox"] });
+const page = await browser.newPage();
+await page.setViewport({ width: 1360, height: 900 });
+const errors = [];
+page.on("pageerror", (e) => errors.push(String(e)));
+const cdp = await page.createCDPSession();
+
+let failures = 0;
+const check = (ok, msg) => { console.log(`${ok ? "  ok  " : "  FAIL"} ${msg}`); if (!ok) failures++; };
+
+await page.goto(url);
+await page.waitForFunction(() => document.getElementById("ver").textContent.includes("kordoc"), { timeout: 60000 });
+
+const samples = await page.$$eval("#sample option", (os) => os.map((o) => o.value).filter(Boolean));
+for (const sample of samples) {
+  console.log(`\n${sample}`);
+  const dl = path.join(out, sample.replace(/\W+/g, "_"));
+  await mkdir(dl, { recursive: true });
+  await cdp.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: dl });
+
+  await page.select("#sample", sample);
+  await page.waitForFunction((s) => document.getElementById("docname").textContent === s && document.getElementById("busy").hidden, { timeout: 60000 }, sample);
+  await page.click("#mode-single");
+
+  const tabs = await page.$$eval("#tabs .tab", (bs) => bs.map((b) => ({ key: b.dataset.key, label: b.textContent, err: !!b.querySelector(".err") })));
+  check(tabs.length >= 3, `${tabs.length} tabs: ${tabs.map((t) => t.label).join(", ")}`);
+  for (const t of tabs) {
+    await page.click(`#tabs .tab[data-key="${t.key}"]`);
+    const info = await page.$eval("#pane", (p) => ({ text: p.innerText.trim().length, error: !!p.querySelector(".error"), tables: p.querySelectorAll("table").length }));
+    check(!t.err && !info.error && info.text > 0, `tab ${t.label}: ${info.text} chars, ${info.tables} tables`);
+    if (shots) await page.screenshot({ path: path.join(out, `${sample}-${t.key}.png`), fullPage: true });
+    if (t.key !== "original") {
+      await page.click("#download");
+      await new Promise((r) => setTimeout(r, 600));
+    }
+  }
+
+  await page.click("#mode-compare");
+  await page.waitForFunction(() => document.querySelectorAll("#stats .chip").length === 4, { timeout: 30000 });
+  const stats = await page.$eval("#stats", (s) => s.innerText.replace(/\s+/g, " "));
+  check(true, `compare ${await page.$eval("#left", (s) => s.selectedOptions[0].text)} ↔ ${await page.$eval("#right", (s) => s.selectedOptions[0].text)}: ${stats}`);
+  if (shots) await page.screenshot({ path: path.join(out, `${sample}-compare.png`) });
+
+  // Validate the downloaded files outside the browser
+  for (const f of await readdir(dl)) {
+    const bytes = await readFile(path.join(dl, f));
+    const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    if (f.endsWith(".hwpx")) {
+      const v = await validateHwpx(bytes);
+      check(v.ok, `download ${f}: validateHwpx ${v.ok ? "ok" : JSON.stringify(v.issues).slice(0, 200)}`);
+    }
+    if (f.endsWith(".docx") || f.endsWith(".hwpx")) {
+      const r = await parse(buf);
+      check(r.success && r.blocks.length > 0, `download ${f}: reparses as ${r.fileType}, ${r.blocks?.length} blocks`);
+    }
+    if (f.endsWith(".md")) check(bytes.length > 0, `download ${f}: ${bytes.length} bytes`);
+  }
+  await page.click("#mode-single");
+}
+
+check(errors.length === 0, `no page errors${errors.length ? ": " + errors.join(" | ") : ""}`);
+await writeFile(path.join(out, "README.txt"), "Files downloaded by scripts/e2e.mjs. Safe to delete.\n");
+await browser.close();
+server.close();
+console.log(failures ? `\n${failures} check(s) failed` : "\nall checks passed");
+process.exit(failures ? 1 : 0);
