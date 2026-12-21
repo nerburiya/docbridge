@@ -103,7 +103,12 @@ for (const sample of samples) {
       const r = await parse(buf);
       check(r.success && r.blocks.length > 0, `download ${f}: reparses as ${r.fileType}, ${r.blocks?.length} blocks`);
       // HWP/HWPX -> DOCX keeps formatting: alignment, several font sizes, and tables inside cells
-      if (!sample.endsWith(".docx") && f.endsWith(".docx")) {
+      if (sample.startsWith("numbering") && f.endsWith(".docx")) {
+        // Hangul automatic numbers, outline numbers and bullets are written into the text
+        const texts = r.blocks.map((b) => `${b.type}:${b.text}`);
+        const ok = ["heading:2. 둘째 개요", "paragraph:3. 번호 셋", "paragraph:● 글머리 나"].every((t) => texts.includes(t));
+        check(ok && /달라짐 0 왼쪽만 0 오른쪽만 0/.test(stats), `download ${f}: keeps outline/paragraph numbers and bullets (${ok}), compare equal`);
+      } else if (!sample.endsWith(".docx") && f.endsWith(".docx")) {
         const xml = strFromU8(unzipSync(bytes)["word/document.xml"]);
         const aligned = /<w:jc w:val="(center|right|both)"\/>/.test(xml);
         const sizes = new Set([...xml.matchAll(/<w:sz w:val="(\d+)"\/>/g)].map((m) => m[1])).size;

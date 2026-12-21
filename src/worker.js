@@ -121,7 +121,7 @@ async function open(name, bytes) {
 // tables when it reads DOCX. So every block becomes its text lines (table cells
 // in reading order, list markers dropped), each remembering the top-level block
 // it came from, and the line pairs are mapped back to block indices for the view.
-const MARKER = /^\s*([-*•·▪◦○●■□※]|\d+[.)]|[가-하][.)]|[①-⑳])\s+/;
+const MARKER = /^\s*([-*•·▪◦○●■□※\ue000-\uf8ff]|\d+[.)]|[가-하][.)]|[①-⑳])\s+/;
 function lines(blocks, top, out = []) {
   const put = (t, i) => {
     t = (t || "").replace(/\\\$/g, "$").replace(MARKER, "").trim();

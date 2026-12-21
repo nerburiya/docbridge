@@ -155,7 +155,7 @@ function readNumbering(xml) {
 const ROMAN = [[1000, "m"], [900, "cm"], [500, "d"], [400, "cd"], [100, "c"], [90, "xc"], [50, "l"], [40, "xl"], [10, "x"], [9, "ix"], [5, "v"], [4, "iv"], [1, "i"]];
 const roman = (n) => ROMAN.reduce((s, [v, r]) => { while (n >= v) { s += r; n -= v; } return s; }, "");
 const letter = (n) => String.fromCharCode(97 + ((n - 1) % 26)).repeat(Math.floor((n - 1) / 26) + 1);
-const FMT = {
+export const FMT = {
   decimal: String, decimalZero: (n) => String(n).padStart(2, "0"),
   lowerLetter: letter, upperLetter: (n) => letter(n).toUpperCase(),
   lowerRoman: roman, upperRoman: (n) => roman(n).toUpperCase(),

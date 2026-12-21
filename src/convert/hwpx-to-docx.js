@@ -7,8 +7,9 @@
 // tables (column widths, row heights, merges, vertical alignment, borders,
 // shading, nested tables), text box contents (as body text, like kordoc does),
 // images, page size/orientation/margins.
-// Not yet: Hangul automatic numbering/bullets (the marker is not in the text),
-// headers/footers, footnotes, equations, multi-column layout.
+// Hangul automatic numbering, outline numbers and bullets become plain text in front of the
+// paragraph, the way kordoc reads them. Not yet: headers/footers, footnotes, equations,
+// multi-column layout.
 
 import {
   Document, Packer, Paragraph, TextRun, Tab, Table, TableRow, TableCell, ImageRun, HeadingLevel,
@@ -16,7 +17,7 @@ import {
   HeightRule, TableLayoutType, TableBorders,
 } from "docx";
 import { unzipSync, strFromU8 } from "fflate";
-import { parseXml, kids, kid } from "./docx-to-hwpx.js";
+import { parseXml, kids, kid, FMT } from "./docx-to-hwpx.js";
 
 const TW = 1 / 5; // twips per HWPUNIT
 const ALIGN = { LEFT: AlignmentType.LEFT, CENTER: AlignmentType.CENTER, RIGHT: AlignmentType.RIGHT, JUSTIFY: AlignmentType.JUSTIFIED, DISTRIBUTE: AlignmentType.DISTRIBUTE, DISTRIBUTE_SPACE: AlignmentType.DISTRIBUTE };
@@ -67,8 +68,15 @@ function readHeader(xml) {
       intent: mv("intent"), left: mv("left"), right: mv("right"), prev: mv("prev"), next: mv("next"),
       lsType: at(ls, "type"), lsValue: n(ls, "value"),
       outline: at(h, "type") === "OUTLINE" ? n(h, "level") + 1 : 0,
+      head: h && at(h, "type") !== "NONE" ? { type: at(h, "type"), id: at(h, "idRef"), level: n(h, "level") + 1 } : null,
     });
   }
+  // automatic numbering: id -> level (1-based) -> { text: "^1.", fmt, start }
+  const numberings = new Map();
+  for (const nb of kids(kid(ref, "hh:numberings"), "hh:numbering")) {
+    numberings.set(at(nb, "id"), new Map(kids(nb, "hh:paraHead").map((h) => [n(h, "level"), { text: textOf(h).trim(), fmt: at(h, "numFormat"), start: at(h, "start") == null ? 1 : n(h, "start") }])));
+  }
+  const bullets = new Map(kids(kid(ref, "hh:bullets"), "hh:bullet").map((b) => [at(b, "id"), at(b, "char")]));
   const fills = new Map();
   for (const b of kids(kid(ref, "hh:borderFills"), "hh:borderFill")) {
     const side = (s) => {
@@ -83,7 +91,7 @@ function readHeader(xml) {
       fill: hex(face) && hex(face) !== "FFFFFF" ? hex(face) : undefined,
     });
   }
-  return { chars, paras, fills };
+  return { chars, paras, fills, numberings, bullets };
 }
 
 // ---------- section*.xml -> model ----------
@@ -98,6 +106,34 @@ function textOf(t) {
     else if (k.name === "hp:hyphen") s += "-";
   }
   return s;
+}
+
+// Hangul number formats -> formatters (ponytail: 가나다 and Latin wrap differently from Hangul
+// after 14/26 items; fine for real lists)
+const NUM_FMT = { DIGIT: "decimal", CIRCLED_DIGIT: "decimalEnclosedCircle", HANGUL_SYLLABLE: "ganada", HANGUL_JAMO: "chosung", LATIN_CAPITAL: "upperLetter", LATIN_SMALL: "lowerLetter", ROMAN_CAPITAL: "upperRoman", ROMAN_SMALL: "lowerRoman" };
+
+// Hangul bullets are often Wingdings glyphs in the private use area, which Word would show as boxes
+const WINGDINGS = { "\uf06c": "●", "\uf06e": "■", "\uf0a7": "▪", "\uf0d8": "➢", "\uf0fc": "✓", "\uf075": "◆", "\uf077": "◆", "\uf09f": "•" };
+const bulletChar = (c) => (!c ? "" : WINGDINGS[c] || (/[\ue000-\uf8ff]/.test(c) ? "•" : c));
+
+// The marker Hangul draws in front of a numbered/bulleted/outline paragraph ("1.", "가)", "-").
+// Counts every paragraph with the heading, empty or not, like Hangul and kordoc.
+function paraMarker(head, ctx) {
+  if (!head) return "";
+  if (head.type === "BULLET") return bulletChar(ctx.head.bullets.get(head.id));
+  const id = head.type === "OUTLINE" ? ctx.outlineId : head.id;
+  const levels = ctx.head.numberings.get(id);
+  if (!levels) return "";
+  const lv = Math.min(head.level, 10);
+  const c = (ctx.counts[id] ||= []);
+  c[lv] = (c[lv] || 0) + 1;
+  c.length = lv + 1; // a new item resets deeper levels
+  const fmt = (levels.get(lv)?.text || `^${lv}.`).replace(/\^([nN])/g, (_, x) => Array.from({ length: lv }, (_, i) => `^${i + 1}`).join(".") + (x === "N" ? "." : ""));
+  return fmt.replace(/\^(10|[1-9])/g, (_, d) => {
+    const h = levels.get(+d);
+    const num = (h?.start ?? 1) + Math.max((c[+d] || 0) - 1, 0);
+    return (FMT[NUM_FMT[h?.fmt]] || String)(Math.max(num, 1));
+  }).replace(/\^/g, "").trim();
 }
 
 const SHAPES = new Set(["hp:rect", "hp:ellipse", "hp:polygon", "hp:arc", "hp:curve", "hp:container"]);
@@ -120,10 +156,15 @@ function readParas(list, ctx) {
       cur = { kind: "p", pp, mark, seg, runs: [], pageBreak: false };
     };
     let objects = 0;
+    let marker = paraMarker(pp.head, ctx);
     for (const run of kids(p, "hp:run")) {
       const cp = ctx.head.chars.get(at(run, "charPrIDRef")) || {};
       for (const k of kids(run)) {
-        if (k.name === "hp:t") { const t = textOf(k); if (t) cur.runs.push({ ...cp, text: t }); }
+        if (k.name === "hp:t") {
+          const t = textOf(k);
+          if (marker && t.trim()) { cur.runs.push({ ...cp, text: marker + " " }); marker = ""; }
+          if (t) cur.runs.push({ ...cp, text: t });
+        }
         else if (k.name === "hp:tbl") { flush(); out.push({ ...readTable(k, ctx), align: pp.align }); objects++; }
         else if (k.name === "hp:pic") { flush(); const img = readPic(k, ctx); if (img) out.push(img); objects++; }
         else if (SHAPES.has(k.name)) {
@@ -206,7 +247,7 @@ export function readHwpx(bytes) {
     if (id && href) items.set(id, href);
   }
   const ctx = {
-    head,
+    head, counts: {}, outlineId: "1",
     bin: (id) => {
       const href = items.get(id) || Object.keys(z).find((k) => k.startsWith("BinData/" + id + "."));
       const data = href && (z[href] || z["Contents/" + href]);
@@ -219,6 +260,8 @@ export function readHwpx(bytes) {
   const blocks = [];
   for (const s of sections) {
     const sec = kid(parseXml(part(s)), "hs:sec");
+    const secPr = (function find(el) { return el.name === "hp:secPr" ? el : kids(el).map(find).find(Boolean); })(sec);
+    if (at(secPr, "outlineShapeIDRef")) ctx.outlineId = at(secPr, "outlineShapeIDRef");
     if (!page) {
       const pagePr = (function find(el) { return el.name === "hp:pagePr" ? el : kids(el).map(find).find(Boolean); })(sec);
       const m = kid(pagePr, "hp:margin");
