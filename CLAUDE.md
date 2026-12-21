@@ -92,6 +92,8 @@ kordoc(4.25.97, 버전 고정)은 Node 전용으로 배포된다. `build.mjs`가
 - Word: PowerShell `New-Object -ComObject Word.Application` → `Documents.Open` → `ComputeStatistics(2)`(쪽 수) → `SaveAs(경로, 17)`(PDF).
 - 한글: `New-Object -ComObject HWPFrame.HwpObject` → `Open(경로, "HWPX", "forceopen:true")` → `PageCount` → `SaveAs(경로, "PDF", "")`. 처음 열 때 보안 확인 창이 뜰 수 있어 사용자가 "허용"을 눌러야 한다.
 - 두 PDF는 PyMuPDF(anaconda에 있음)로 줄 위치를 뽑아 비교한다(`page.get_text("dict")`의 line bbox).
+- 시험용 HWPX 만들기: 같은 한글 COM 개체로 `HAction.Execute("InsertText", …)`, `Run("BreakPara")`, `Run("PutOutlineNumber"|"PutParaNumber"|"PutBullet")`(켜고 끄기) 뒤 `SaveAs(경로, "HWPX", "")`. 새 문서만 다루면 보안 확인 창이 뜨지 않는다. `samples/numbering.hwpx`를 이렇게 만들었다.
+- 브라우저 없이 빠르게 보기: kordoc과 `src/convert/*.js`는 Node에서 바로 불러진다. 원본 `parse()` → `hwpxToDocx()` → 다시 `parse()` 한 뒤 worker.js의 `lines()`를 베껴 `diffBlocks`로 비교하면, 달라진 줄의 글을 직접 볼 수 있다(스크립트는 저장소 밖 임시 폴더에 둔다).
 
 ## 작업 규칙
 
