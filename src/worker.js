@@ -21,8 +21,10 @@ const now = () => performance.now();
 
 // Every tab is built from the bytes of a real output file, parsed again,
 // so what the viewer shows is what the exported file actually contains.
+// Borderless layout tables stay tables, as they are in the file: by default kordoc
+// turns them into paragraphs for HWP/HWPX only, joining the cells of a row into one line.
 async function reread(bytes) {
-  const r = await parse(ab(bytes));
+  const r = await parse(ab(bytes), { layoutTables: "keep" });
   if (!r.success) throw new Error(r.error || "다시 읽기 실패");
   if (r.fileType === "docx") runsOrWarn(bytes, r);
   return r;
@@ -64,12 +66,14 @@ async function open(name, bytes) {
   if (!src.success) throw new Error(`${name}: 읽을 수 없습니다 (${src.error})`);
   const type = src.fileType; // trust parse(), detectFormat() reports DOCX as hwpx
   if (type === "docx") runsOrWarn(bytes, src);
+  // Markdown and heading detection read better with layout tables unfolded (src); tabs show the file as it is
+  const shown = type === "docx" ? src.blocks : (await reread(bytes)).blocks;
   const base = name.replace(/\.[^.]+$/, "");
   const tabs = [];
 
   tabs.push({
     key: "original", label: `원본 (${type.toUpperCase()})`, ext: type, mime: MIME[type] || "application/octet-stream",
-    bytes, blocks: src.blocks, original: true,
+    bytes, blocks: shown, original: true,
     warnings: (src.warnings || []).map((w) => w.message || String(w)), ms: Math.round(now() - t0),
   });
 
@@ -83,7 +87,7 @@ async function open(name, bytes) {
   }
   if (type === "hwp" || type === "hwpx") {
     tabs.push(await makeTab("docx", "DOCX", "docx", async () => {
-      const nested = hasNestedTable(src.blocks)
+      const nested = hasNestedTable(shown)
         ? ["표 안의 표는 DOCX 파일에 표로 들어 있지만, 미리보기에 쓰는 kordoc DOCX 읽기가 셀 안의 표를 읽지 못해 여기서는 바깥 칸의 글로 보입니다."]
         : [];
       if (hwpx) {
@@ -120,8 +124,7 @@ async function open(name, bytes) {
 
 // Compare text, line by line. Formats store the same content differently: lists
 // are list items in DOCX but "- " / "1. " paragraphs from kordoc's HWPX writer,
-// and kordoc unframes layout tables when it reads HWP/HWPX but keeps them as
-// tables when it reads DOCX. So every block becomes its text lines (table cells
+// and kordoc reads nested tables in HWP/HWPX but only their text in DOCX. So every block becomes its text lines (table cells
 // in reading order, list markers dropped), each remembering the top-level block
 // it came from, and the line pairs are mapped back to block indices for the view.
 const MARKER = /^\s*([-*•·▪◦○●■□※\ue000-\uf8ff]|\d+[.)]|[가-하][.)]|[①-⑳])\s+/;

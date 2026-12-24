@@ -28,8 +28,8 @@ SHOTS=1 npm test  # test-output/ 에 화면 캡처 저장
 
 - `src/app.js`: 화면. 파일 열기, 드래그 앤 드롭, 샘플 메뉴, 탭, 나란히 비교(동기 스크롤, 다음 차이), 내려받기.
 - `src/worker.js`: 모든 문서 처리. 메시지는 `{id, cmd:"open", name, bytes}`, `{id, cmd:"diff", a, b}`.
-  - `open`: 원본을 `parse()`하고, 형식별로 변환한 뒤, **만든 파일을 다시 `parse()`해서** 그 블록으로 탭을 만든다. 미리보기가 실제 내보낼 파일 내용과 같도록 하려는 것이다. 이 원칙은 지킨다.
-  - `diff`: `lines()`로 양쪽 블록을 글 줄 목록으로 펼친 뒤(표는 칸마다, 목록 부호는 떼고, 각 줄은 자기 최상위 블록 번호를 기억) kordoc `diffBlocks`로 비교하고, 줄 쌍을 블록 위치(index) 쌍으로 돌려준다. kordoc은 HWP/HWPX를 읽을 때 레이아웃 표를 풀고 DOCX를 읽을 때는 표로 두므로, 블록 단위로 비교하면 같은 내용도 어긋난다. 그래서 비교는 글 내용 기준이고 서식 차이는 세지 않는다.
+  - `open`: 원본을 `parse()`하고, 형식별로 변환한 뒤, **만든 파일을 다시 `parse()`해서** 그 블록으로 탭을 만든다. 미리보기가 실제 내보낼 파일 내용과 같도록 하려는 것이다. 이 원칙은 지킨다. 탭의 블록은 `layoutTables: "keep"`으로 읽는다. 기본값은 HWP/HWPX의 테두리 없는 틀 표만 문단으로 풀면서 같은 행의 칸들을 한 줄로 합쳐, DOCX와 비교할 때 가짜 차이가 생긴다. Markdown과 제목 찾기는 기본값으로 읽은 결과(`src`)를 쓴다.
+  - `diff`: `lines()`로 양쪽 블록을 글 줄 목록으로 펼친 뒤(표는 칸마다, 목록 부호는 떼고, 각 줄은 자기 최상위 블록 번호를 기억) kordoc `diffBlocks`로 비교하고, 줄 쌍을 블록 위치(index) 쌍으로 돌려준다. 목록과 중첩 표를 읽는 모양이 형식마다 달라서, 블록 단위로 비교하면 같은 내용도 어긋난다. 그래서 비교는 글 내용 기준이고 서식 차이는 세지 않는다.
 - `src/convert/hwpx-to-docx.js`: HWP/HWPX → DOCX 서식 보존 변환. HWPX의 header.xml과 section*.xml을 직접 읽는다(HWP는 kordoc `convertToHwpx`로 먼저 HWPX로 바꾼다). 범위는 "알려진 한계" 3.
 - `src/convert/docx-writer.js`: kordoc IRBlock[] → DOCX. 서식 보존 변환이 실패하거나 HWP 3.x처럼 서식 있는 HWPX를 얻지 못할 때 쓰는 예비 경로다. 제목, 문단 서식(굵게·기울임·밑줄·취소선), 목록, 병합 셀과 셀 안의 표, 그림을 옮긴다. 쪽 설정은 한글 기본값에 가까운 A4다.
 - `src/convert/docx-to-hwpx.js`: DOCX → HWPX 서식 보존 변환. DOCX XML을 직접 읽고(작은 XML 읽기 함수 포함, 작업 스레드에는 DOMParser가 없다) HWPX 본문과 글자·문단 모양을 쓴다. 범위는 "알려진 한계" 2.
@@ -89,9 +89,8 @@ kordoc(4.25.97, 버전 고정)은 Node 전용으로 배포된다. `build.mjs`가
 1. **HWP/HWPX → DOCX 쪽 넘침**: licbyl 샘플이 한글 6쪽, Word 7쪽 + 끝 빈 쪽이다.
    - 남은 원인: 여러 줄 문단이 칸 끝에 있으면 Word가 마지막 줄 뒤 간격까지 더한다. 행마다 1~4pt씩 쌓인다. 여러 줄 칸까지 고정 높이로 바꿔 보았지만 효과가 거의 없어 되돌렸다. 테두리 두께, 중첩 표의 1pt 빈 문단, 칸 위아래 여백을 하나씩 의심해 볼 것.
    - 끝 빈 쪽: 문서가 쪽을 꽉 채운 표로 끝나면 Word가 꼭 두는 마지막 문단이 다음 쪽으로 간다. 마지막 표의 마지막 행 높이를 그만큼 줄이는 방법을 검토할 것.
-2. **licbyl 비교 차이 1건**: 원본에서 한 줄인 "… <개정 2022. 1. 13.> (○쪽 중 제○쪽)"이 DOCX 탭에서 두 줄로 나뉜다(달라짐 1, 오른쪽만 1). 글머리표와는 관계없다. 원인은 아직 보지 않았다.
-3. **HWP/HWPX → DOCX 머리말·꼬리말·각주**: section의 `hp:ctrl` 안 `hp:header`/`hp:footer`/`hp:footNote`의 subList를 `readParas()`로 읽어 docx `headers`/`footers`/`footnotes`로 넣는다. 지금은 `readParas()`가 `hp:ctrl`을 건너뛴다.
-4. **실제 문서 샘플 추가**: 가로 방향, 머리말, 묶은 그림이 있는 공개 문서를 `samples/`에 넣고 `samples/NOTICE.md`에 출처를 적는다.
+2. **HWP/HWPX → DOCX 머리말·꼬리말·각주**: section의 `hp:ctrl` 안 `hp:header`/`hp:footer`/`hp:footNote`의 subList를 `readParas()`로 읽어 docx `headers`/`footers`/`footnotes`로 넣는다. 지금은 `readParas()`가 `hp:ctrl`을 건너뛴다.
+3. **실제 문서 샘플 추가**: 가로 방향, 머리말, 묶은 그림이 있는 공개 문서를 `samples/`에 넣고 `samples/NOTICE.md`에 출처를 적는다.
 
 **한글·Word 결과로 확인하는 방법** (Windows, 이 PC에는 한글과 Word가 모두 있다)
 - Word: PowerShell `New-Object -ComObject Word.Application` → `Documents.Open` → `ComputeStatistics(2)`(쪽 수) → `SaveAs(경로, 17)`(PDF).
