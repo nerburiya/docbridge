@@ -59,15 +59,19 @@ function readHeader(xml) {
       ratio: n(kid(c, "hh:ratio"), "hangul") || 100, spacing: n(kid(c, "hh:spacing"), "hangul"),
       sup: !!kid(c, "hh:supscript"), sub: !!kid(c, "hh:subscript"),
       underline: !!u && at(u, "type") !== "NONE",
-      strike: !!s && at(s, "shape") !== "NONE" && at(s, "shape") !== undefined,
+      strike: !!s && !["NONE", "3D", undefined].includes(at(s, "shape")), // Hangul writes "3D" for no line, and draws none
     });
   }
   const paras = new Map();
   for (const p of kids(kid(ref, "hh:paraProperties"), "hh:paraPr")) {
+    const br = kid(p, "hh:breakSetting");
     const m = pick(p, "hh:margin"), ls = pick(p, "hh:lineSpacing"), h = pick(p, "hh:heading");
     const mv = (t) => n(kid(m, "hc:" + t), "value");
     paras.set(at(p, "id"), {
       align: at(kid(p, "hh:align"), "horizontal"),
+      // The names mislead: in files Hangul laid out, KEEP_WORD lines end inside words, BREAK_WORD lines at spaces
+      anywhere: at(br, "breakNonLatinWord") === "KEEP_WORD",
+      widow: at(br, "widowOrphan") === "1", keepNext: at(br, "keepWithNext") === "1", keepLines: at(br, "keepLines") === "1",
       intent: mv("intent"), left: mv("left"), right: mv("right"), prev: mv("prev"), next: mv("next"),
       lsType: at(ls, "type"), lsValue: n(ls, "value"),
       outline: at(h, "type") === "OUTLINE" ? n(h, "level") + 1 : 0,
@@ -90,9 +94,12 @@ function readHeader(xml) {
     };
     const face = at(kid(kid(b, "hc:fillBrush"), "hc:winBrush"), "faceColor");
     const pic = kid(kid(b, "hc:fillBrush"), "hc:imgBrush");
+    // Word cells have no gradient: use the colour halfway
+    const ends = kids(kid(kid(b, "hc:fillBrush"), "hc:gradation"), "hc:color").map((c) => hex(at(c, "value"))).filter(Boolean);
+    const mid = ends.length > 1 ? [0, 2, 4].map((i) => Math.round((parseInt(ends[0].slice(i, i + 2), 16) + parseInt(ends.at(-1).slice(i, i + 2), 16)) / 2).toString(16).padStart(2, "0")).join("").toUpperCase() : undefined;
     fills.set(at(b, "id"), {
       borders: { top: side("top"), bottom: side("bottom"), left: side("left"), right: side("right") },
-      fill: hex(face) && hex(face) !== "FFFFFF" ? hex(face) : undefined,
+      fill: hex(face) && hex(face) !== "FFFFFF" ? hex(face) : mid,
       pic: pic && { id: at(kid(pic, "hc:img"), "binaryItemIDRef"), stretch: at(pic, "mode") === "TOTAL" },
     });
   }
@@ -319,6 +326,10 @@ function readParas(list, ctx) {
       blocks = captioned(el, blocks, ctx);
       if (!blocks.length) return;
       objects++;
+      // Space Hangul leaves around the object: the paragraph's own and the object's outer margin
+      const pos = kid(el, "hp:pos"), om = kid(el, "hp:outMargin"), inline = at(pos, "treatAsChar") === "1", down = at(pos, "vertRelTo") === "PARA" ? Math.max(0, n(pos, "vertOffset") | 0) : 0;
+      blocks[0].before = (pp.prev || 0) + n(om, "top") + (inline || isBelow(el) ? 0 : down);
+      blocks.at(-1).after = (pp.next || 0) + n(om, "bottom") + (inline && segs.length ? Math.max(0, n(segs.at(-1), "spacing")) : 0);
       if (isBelow(el)) below.push(...blocks);
       else { flush(); out.push(...blocks); }
     };
@@ -351,9 +362,18 @@ function readParas(list, ctx) {
       b.thin = !b.runs.some((r) => r.text.trim() || r.note || r.field);
     }
     out.push(...below);
+    // A paragraph that starts with a table or picture passes its page break on
+    if (at(p, "pageBreak") === "1" && out[start] && !out.slice(start).some((b) => b.pageBreak)) out[start].pageBreak = true;
   }
   return out;
 }
+
+// Rough height of a cell's contents, in a cell of width w
+const filled = (blocks, w) => blocks.reduce((sum, b) => sum + (b.kind === "tbl" ? b.rowH.reduce((x, y) => x + y, 0) : b.kind === "img" ? b.h
+  : b.thin ? 0 : (b.pp.prev || 0) + (b.pp.next || 0) + (b.seg ? b.seg.lines * (b.seg.height + b.seg.gap) : Math.max(1, Math.ceil(textWidth(b) / w)) * (b.runs[0]?.size || 10) * 130)), 0);
+
+// Rough width of a paragraph set on one line
+const textWidth = (b) => b.runs.reduce((sum, r) => sum + [...(r.text || "")].reduce((w, ch) => w + (ch.charCodeAt(0) > 0x2000 ? 1 : 0.55), 0) * (r.size || 10) * ((r.ratio || 100) + (r.spacing || 0)), 0);
 
 function readTable(tbl, ctx) {
   const cells = [];
@@ -372,31 +392,59 @@ function readTable(tbl, ctx) {
       cell.back = readBack(cell.fill?.pic, cell.width, cell.height, ctx);
       const last = cell.blocks.at(-1);
       if (last?.kind === "p") last.lastInCell = true;
-      // Does Hangul's own layout (one line per paragraph) fit the stored cell height?
+      else if (last) last.after = 0;
+      // The height Hangul gave the cell: its text and margins can be taller than the stored height
       const pad = own || kid(tbl, "hp:inMargin");
-      const oneLine = cell.blocks.every((b) => b.kind === "p" && (!b.seg || b.seg.lines <= 1) && !b.runs.some((r) => r.shape));
+      // One line in Hangul, and with room to stay so in Word: a fixed row height cuts off a second
+      // line. Files without stored line layout tell nothing about the lines.
+      const room = (cell.width - n(pad, "left") - n(pad, "right")) * 0.95;
+      cell.oneLine = cell.blocks.every((b) => b.kind === "p" && !b.runs.some((r) => r.shape) && (b.seg ? b.seg.lines <= 1 && textWidth(b) + (b.pp.left || 0) + (b.pp.right || 0) < room : !b.runs.some((r) => r.text)));
       const bottom = Math.max(0, ...cell.blocks.map((b) => b.seg?.bottom || 0));
-      cell.fits = oneLine && bottom + n(pad, "top") + n(pad, "bottom") <= cell.height + 10;
+      if (cell.blocks.every((b) => b.kind === "p")) cell.height = Math.max(cell.height, bottom + n(pad, "top") + n(pad, "bottom"));
+      if (at(tc, "header") === "1") cell.header = true;
+      // Word keeps the gap below the last line; take it out of the margin
+      if (last?.kind === "p" && last.seg?.lines > 1 && last.seg.gap > 0) {
+        const m = cell.margin || margins(kid(tbl, "hp:inMargin"));
+        if (m) cell.margin = { ...m, bottom: Math.max(0, Math.round(m.bottom - last.seg.gap * TW)) };
+      }
     }
   }
   const rows = Math.max(n(tbl, "rowCnt"), ...cells.map((c) => c.row + c.rowSpan));
   const cols = Math.max(n(tbl, "colCnt"), ...cells.map((c) => c.col + c.colSpan));
-  // Column widths: single-column cells first, then share what spanning cells leave over
-  const w = new Array(cols).fill(0);
-  for (const c of cells) if (c.colSpan === 1 && c.width && !w[c.col]) w[c.col] = c.width;
-  for (let pass = 0; pass < 3; pass++) {
-    for (const c of cells) {
-      const idx = Array.from({ length: c.colSpan }, (_, i) => c.col + i).filter((i) => i < cols);
-      const unknown = idx.filter((i) => !w[i]);
-      if (!unknown.length || !c.width) continue;
-      const rest = c.width - idx.reduce((s, i) => s + w[i], 0);
-      if (rest > 0) for (const i of unknown) w[i] = rest / unknown.length;
+  // Column widths: walk from the left edge, each cell placing one edge from the other. Cells that
+  // span columns differently in every row still agree on where the edges are. Where a few cells
+  // disagree, the width most cells have goes first.
+  const spans = new Map();
+  for (const c of cells) {
+    const key = `${c.col},${c.colSpan},${c.width}`;
+    if (!spans.has(key)) spans.set(key, { a: c.col, b: c.col + c.colSpan, width: c.width, count: 0 });
+    spans.get(key).count++;
+  }
+  const common = [...spans.values()].filter((s) => s.width > 0).sort((x, y) => y.count - x.count);
+  const edge = [0];
+  for (let s; (s = common.find((s) => (edge[s.a] === undefined) !== (edge[s.b] === undefined))); ) {
+    if (edge[s.b] === undefined) edge[s.b] = edge[s.a] + s.width;
+    else edge[s.a] = edge[s.b] - s.width;
+  }
+  if (edge[cols] === undefined) edge[cols] = Math.max(...edge.filter((x) => x !== undefined)) + 5000 // no width given;
+  // An edge no cell ends at lies evenly between its neighbours; none may go backwards
+  for (let i = 1; i < cols; i++) {
+    if (edge[i] === undefined) {
+      let k = i;
+      while (edge[k] === undefined) k++;
+      edge[i] = edge[i - 1] + (edge[k] - edge[i - 1]) / (k - i + 1);
     }
   }
-  const avg = w.filter(Boolean).reduce((a, b) => a + b, 0) / (w.filter(Boolean).length || 1) || 5000;
+  const w = Array.from({ length: cols }, (_, i) => Math.max(20, edge[i + 1] - edge[i]));
   const rowH = new Array(rows).fill(0);
   for (const c of cells) if (c.rowSpan === 1) rowH[c.row] = Math.max(rowH[c.row], c.height);
-  return { kind: "tbl", margin: margins(kid(tbl, "hp:inMargin")), rows, cols, widths: w.map((x) => x || avg), rowH, cells };
+  // Merged cells taller than their rows make the last of them grow
+  for (const c of cells) {
+    if (c.rowSpan === 1) continue;
+    const have = rowH.slice(c.row, c.row + c.rowSpan).reduce((a, b) => a + b, 0);
+    if (rowH[c.row + c.rowSpan - 1] && c.height > have) rowH[c.row + c.rowSpan - 1] += c.height - have;
+  }
+  return { kind: "tbl", repeatHeader: at(tbl, "repeatHeader") === "1", margin: margins(kid(tbl, "hp:inMargin")), rows, cols, widths: w, rowH, cells };
 }
 
 // cell padding in twips (Word's default 0.19 cm sides would wrap text earlier than Hangul)
@@ -536,7 +584,7 @@ function paragraph(b, ctx) {
   else { if (pp.left) indent.left = Math.round(pp.left * TW); if (pp.intent) indent.firstLine = Math.round(pp.intent * TW); }
   if (pp.right) indent.right = Math.round(pp.right * TW);
   if (b.thin) return new Paragraph({ alignment: ALIGN[pp.align], indent, ...THIN, pageBreakBefore: b.pageBreak || undefined, children: b.runs.flatMap((r) => textRuns(r, ctx)) });
-  const spacing = { before: Math.round((pp.prev || 0) * TW), after: Math.round((pp.next || 0) * TW) };
+  const spacing = { before: Math.round((pp.prev || 0) * TW), after: b.lastInCell ? 0 : Math.round((pp.next || 0) * TW) };
   // Hangul's percent spacing is a multiple of the largest font size on the line, the same pitch
   // whatever the font; Word's "auto" depends on font metrics, so use an exact pitch instead.
   const size = Math.max(...b.runs.map((r) => r.size || 0), b.runs.length ? 0 : b.mark.size || 0) || 10;
@@ -553,6 +601,8 @@ function paragraph(b, ctx) {
     alignment: ALIGN[pp.align], indent, spacing,
     heading: level ? HEADINGS[Math.min(6, level)] : undefined,
     pageBreakBefore: b.pageBreak || undefined,
+    wordWrap: pp.anywhere || undefined, // writes w:wordWrap="0": Hangul text may break inside a word
+    widowControl: pp.widow || undefined, keepNext: pp.keepNext || undefined, keepLines: pp.keepLines || undefined,
     run: markRun(b.mark),
     children: [...(b.back ? [b.back] : []), ...b.runs.flatMap((r) => textRuns(r, ctx))],
   });
@@ -561,17 +611,28 @@ function paragraph(b, ctx) {
 function table(t, ctx, maxW) {
   let widths = t.widths.map((x) => x * TW);
   const total = widths.reduce((a, b) => a + b, 0);
+  if (maxW === ctx.bodyW) maxW += ctx.marginR / 2; // Hangul lets a table stick out into the margin a little
   if (total > maxW) widths = widths.map((x) => (x * maxW) / total);
   widths = widths.map(Math.round);
   const byRow = Array.from({ length: t.rows }, () => []);
   for (const c of t.cells) if (c.row < t.rows) byRow[c.row].push(c);
-  // Rows whose cells Hangul laid out as one-line paragraphs that fit keep Hangul's height
-  // exactly. With "at least", Word's slightly taller rows add up and full-page form tables
+  // Rows whose cells Hangul laid out as one-line paragraphs keep Hangul's height exactly. With "at least", Word's slightly taller rows add up and full-page form tables
   // spill onto the next page. Rows with wrapped text, tables or pictures stay "at least" so
   // nothing gets clipped.
-  const exact = byRow.map((cells) => cells.length > 0 && cells.every((c) => c.fits)); // a merged cell is checked against its whole height
+  const exact = byRow.map((cells) => cells.length > 0 && cells.every((c) => c.oneLine));
+  // Word adds cell margins to the height it is given: the top one to an exact height, both and the
+  // border to a minimum (measured). Hangul's height includes them.
+  const height = (r) => {
+    const side = (k) => Math.max(0, ...byRow[r].map((c) => (c.margin || t.margin)?.[k] || 0));
+    return Math.max(20, Math.round(t.rowH[r] * TW) - side("top") - (exact[r] ? 0 : side("bottom") + 10));
+  };
+  // Word moves a row to the next page whole when its minimum height does not fit there. Leave the
+  // height out where the contents fill the row anyway, so that it can break like in Hangul.
+  const full = byRow.map((cells, r) => !exact[r] && cells.some((c) => c.rowSpan === 1 && filled(c.blocks, c.width) > t.rowH[r] * 0.85));
+  const headers = t.repeatHeader ? byRow.findIndex((cells) => !cells.some((c) => c.header)) : 0;
   const rows = byRow.map((cells, r) => new TableRow({
-    height: t.rowH[r] ? { value: Math.round(t.rowH[r] * TW), rule: exact[r] ? HeightRule.EXACT : HeightRule.ATLEAST } : undefined,
+    height: t.rowH[r] && !full[r] && t.rowH[r] * TW < ctx.bodyH ? { value: height(r), rule: exact[r] ? HeightRule.EXACT : HeightRule.ATLEAST } : undefined,
+    tableHeader: r < headers || undefined,
     children: cells.sort((a, b) => a.col - b.col).map((c) => {
       const w = widths.slice(c.col, c.col + c.colSpan).reduce((a, b) => a + b, 0);
       if (c.back) { // behind the text, measured from the cell
@@ -614,24 +675,28 @@ function image(b, maxW) {
   let w = b.w / 75 || 300, h = b.h / 75 || 200;
   const maxPx = maxW / 15;
   if (w > maxPx) { h *= maxPx / w; w = maxPx; }
-  return new Paragraph({ alignment: ALIGN[b.align], indent: b.left ? { left: Math.max(0, Math.min(Math.round(b.left * TW), maxW - Math.round(w * 15))) } : undefined, children: [new ImageRun({ type: b.type, data: b.data, transformation: { width: Math.round(w), height: Math.round(h) } })] });
+  return new Paragraph({ pageBreakBefore: b.pageBreak || undefined, spacing: { before: Math.round((b.before || 0) * TW), after: Math.round((b.after || 0) * TW) }, alignment: ALIGN[b.align], indent: b.left ? { left: Math.max(0, Math.min(Math.round(b.left * TW), maxW - Math.round(w * 15))) } : undefined, children: [new ImageRun({ type: b.type, data: b.data, transformation: { width: Math.round(w), height: Math.round(h) } })] });
 }
 
 // Word needs a paragraph after a table at the end of a cell and between two tables;
 // Hangul has none there, so make it 1 pt high instead of a full line.
 const THIN = { spacing: { before: 0, after: 0, line: 20, lineRule: LineRuleType.EXACT }, run: { size: 2 } };
-const spacer = () => new Paragraph(THIN);
+// The space goes below the 1pt line: Word drops it at the end of a page, as Hangul does
+const spacer = (tw = 20, pageBreakBefore) => new Paragraph({ ...THIN, pageBreakBefore, spacing: { ...THIN.spacing, after: Math.max(0, tw - 20) } });
 
 function children(blocks, ctx, maxW) {
   const out = [];
+  let gap = 0; // below the last table
   for (const b of blocks) {
+    const brk = b.kind === "tbl" && b.pageBreak;
+    if (b.pageBreak) gap = 0; // the space stays on the page before
+    const above = b.kind === "tbl" ? gap + Math.round((b.before || 0) * TW) : gap;
+    // Word merges two tables that touch; keep a paragraph between them
+    if (brk || above > 20 || (b.kind === "tbl" && out[out.length - 1] instanceof Table)) out.push(spacer(above, brk || undefined));
+    gap = b.kind === "tbl" ? Math.round((b.after || 0) * TW) : 0;
     if (b.kind === "p") out.push(paragraph(b, ctx));
     else if (b.kind === "img") out.push(image(b, maxW));
-    else {
-      // Word merges two tables that touch; keep a paragraph between them
-      if (out[out.length - 1] instanceof Table) out.push(spacer());
-      out.push(table(b, ctx, maxW));
-    }
+    else out.push(table(b, ctx, maxW));
   }
   return out;
 }
@@ -674,6 +739,8 @@ export async function hwpxToDocx(hwpx, opts = {}) {
   const [w, h] = page.landscape ? [Math.max(page.w, page.h), Math.min(page.w, page.h)] : [page.w, page.h];
   const tw = (x) => Math.round(x * TW);
   ctx.bodyW = tw(w - page.left - page.right);
+  ctx.bodyH = tw(h - page.top - page.header - page.bottom - page.footer);
+  ctx.marginR = tw(page.right);
   const { headers, footers, split, titlePage } = stories(src, ctx);
   // ponytail: one DOCX section, so a header that changes later in the document cannot follow
   const warnings = src.hf.some((x, i) => src.hf.findIndex((y) => y.kind === x.kind && y.page === x.page) < i)
@@ -683,11 +750,16 @@ export async function hwpxToDocx(hwpx, opts = {}) {
   const foot = src.hf.find((x) => x.kind === "footer");
   const footH = foot?.vAlign === "TOP" ? foot.blocks.at(-1)?.seg?.bottom : 0;
   const footer = page.bottom + (footH ? Math.max(0, page.footer - footH) : 0);
+  // Hangul leaves the gap below a line and lets the one of the last line run off the page; Word puts most
+  // of it above and needs all of it on the page. Move the body up by the usual gap so as many lines fit.
+  const gaps = new Map();
+  for (const b of blocks) if (b.kind === "p" && b.seg) gaps.set(b.seg.gap, (gaps.get(b.seg.gap) || 0) + b.seg.lines);
+  const gap = Math.max(0, [...gaps].sort((a, b) => b[1] - a[1])[0]?.[0] || 0);
   const doc = new Document({
     title: opts.title || undefined,
     creator: "docbridge",
     evenAndOddHeaderAndFooters: split,
-    styles: { default: { document: { run: { font: { ascii: "함초롬바탕", hAnsi: "함초롬바탕", eastAsia: "함초롬바탕" }, size: 20 } } } },
+    styles: { default: { document: { paragraph: { widowControl: false, autoSpaceLatinAndEastAsianText: false, autoSpaceEastAsianText: false }, run: { font: { ascii: "함초롬바탕", hAnsi: "함초롬바탕", eastAsia: "함초롬바탕" }, size: 20 } } } },
     sections: [{
       headers, footers,
       properties: {
@@ -695,7 +767,7 @@ export async function hwpxToDocx(hwpx, opts = {}) {
         page: {
           pageNumbers: { start: src.first.number || undefined, formatType: NUM_FMT[src.pageFmt] },
           size: { width: tw(w), height: tw(h), orientation: page.landscape ? PageOrientation.LANDSCAPE : PageOrientation.PORTRAIT },
-          margin: { top: tw(page.top + page.header), bottom: tw(page.bottom + page.footer), left: tw(page.left), right: tw(page.right), header: tw(page.top), footer: tw(footer), gutter: tw(page.gutter) },
+          margin: { top: tw(Math.max(page.top, page.top + page.header - gap * 0.85)), bottom: tw(page.bottom + Math.max(0, page.footer - gap * 0.15)), left: tw(page.left), right: tw(page.right), header: tw(page.top), footer: tw(footer), gutter: tw(page.gutter) },
         },
       },
       children: ((body) => body.at(-1) instanceof Table ? [...body, spacer()] : body)(children(blocks, ctx, ctx.bodyW)),

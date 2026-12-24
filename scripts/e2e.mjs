@@ -78,8 +78,11 @@ for (const sample of samples) {
     }
     if (shots) await page.screenshot({ path: path.join(out, `${sample}-${t.key}.png`), fullPage: true });
     if (t.key !== "original") {
+      const saved = async () => (await readdir(dl)).filter((f) => !/\.(crdownload|tmp)$/.test(f)).length;
+      const before = await saved();
       await page.click("#download");
-      await new Promise((r) => setTimeout(r, 600));
+      for (let i = 0; i < 100 && (await saved()) === before; i++) await new Promise((r) => setTimeout(r, 100));
+      check((await saved()) === before + 1, `tab ${t.label}: file saved`);
     }
   }
 
@@ -139,6 +142,14 @@ for (const sample of samples) {
         const sizes = new Set([...xml.matchAll(/<w:sz w:val="(\d+)"\/>/g)].map((m) => m[1])).size;
         const nested = /<w:tc>(?:(?!<\/w:tc>)[\s\S])*<w:tbl>/.test(xml);
         check(aligned && sizes > 1 && nested, `download ${f}: keeps alignment (${aligned}), ${sizes} font sizes, nested tables (${nested})`);
+        if (sample.startsWith("licbyl")) {
+          // Columns only merged cells use, and the fixed row height that would cut off a wrapped line
+          const row = xml.slice(xml.lastIndexOf("<w:tr>", xml.indexOf("소요시간")), xml.indexOf("소요시간"));
+          const cells = [...row.matchAll(/<w:tcW [^>]*w:w="(\d+)"/g)].map((m) => +m[1]);
+          const height = +/<w:trHeight w:val="(\d+)" w:hRule="exact"/.exec(row)?.[1];
+          const widow = /<w:pPrDefault>.*<w:widowControl w:val="false"\/>/.test(strFromU8(unzipSync(bytes)["word/styles.xml"]));
+          check(cells.length > 1 && cells.every((w) => Math.abs(w - 3200) < 60) && height > 1800 && height < 1901 && widow, `download ${f}: merged cell widths (${cells}), row height (${height}), no widow control (${widow})`);
+        }
       }
       // DOCX -> HWPX keeps run formatting and sizes (sample.docx has a bold run and a 14 pt heading)
       if (sample.endsWith(".docx") && f.endsWith(".hwpx")) {
