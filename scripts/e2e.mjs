@@ -72,6 +72,10 @@ for (const sample of samples) {
     await page.click(`#tabs .tab[data-key="${t.key}"]`);
     const info = await page.$eval("#pane", (p) => ({ text: p.innerText.trim().length, error: !!p.querySelector(".error"), tables: p.querySelectorAll("table").length }));
     check(!t.err && !info.error && info.text > 0, `tab ${t.label}: ${info.text} chars, ${info.tables} tables`);
+    if (sample === "images.docx" && t.key !== "md") {
+      const shown = await page.$$eval("#pane img", (is) => is.length);
+      check(shown === 5, `tab ${t.label}: shows ${shown} of 5 pictures`);
+    }
     if (shots) await page.screenshot({ path: path.join(out, `${sample}-${t.key}.png`), fullPage: true });
     if (t.key !== "original") {
       await page.click("#download");
@@ -120,6 +124,21 @@ for (const sample of samples) {
         const bold = r.blocks.some((b) => b.spans?.some((s) => s.bold) && !b.spans.every((s) => s.bold));
         const sized = r.blocks.some((b) => b.type === "heading" && b.style?.fontSize !== 10);
         check(bold && sized, `download ${f}: keeps run-level bold (${bold}) and font sizes (${sized})`);
+        const z = unzipSync(bytes), xml = strFromU8(z["Contents/section0.xml"]);
+        // Hangul's body starts at top + header, so the two must add up to Word's top margin
+        const m = /<hp:margin header="(\d+)" footer="(\d+)"[^>]* top="(\d+)" bottom="(\d+)"/.exec(xml);
+        const mar = /<w:pgMar [^>]*>/.exec(strFromU8(unzipSync(await readFile(path.join(dist, "samples", sample)))["word/document.xml"]))[0];
+        const tw = (k) => +new RegExp(`w:${k}="(\\d+)"`).exec(mar)[1] * 5;
+        check(+m[1] + +m[3] === tw("top") && +m[2] + +m[4] === tw("bottom"), `download ${f}: page margins match Word`);
+        if (sample === "images.docx") {
+          const pics = xml.match(/<hp:pic [\s\S]*?<\/hp:pic>/g) || [];
+          const stored = pics.every((p) => { const id = /binaryItemIDRef="(\w+)"/.exec(p)[1]; return Object.keys(z).some((n) => n.startsWith(`BinData/${id}.`) && z[n].length); });
+          const sized = pics.some((p) => p.includes('<hp:curSz width="30000" height="15000"/>')); // 300 x 150 pt
+          const cropped = pics.some((p) => { const [, l, w] = /<hp:imgClip left="(\d+)" right="(\d+)"/.exec(p); return +l > 0 && Math.abs(+w - 2 * l) <= 1; });
+          const floating = pics.some((p) => /textWrap="SQUARE"/.test(p) && /treatAsChar="0"/.test(p) && /horzAlign="RIGHT"/.test(p));
+          const inCell = /<hp:tc (?:(?!<\/hp:tc>)[\s\S])*<hp:pic /.test(xml);
+          check(pics.length === 5 && stored && sized && cropped && floating && inCell, `download ${f}: ${pics.length} pictures, stored (${stored}), size (${sized}), crop (${cropped}), floating (${floating}), in cell (${inCell})`);
+        }
       }
     }
     if (f.endsWith(".md")) check(bytes.length > 0, `download ${f}: ${bytes.length} bytes`);

@@ -30,6 +30,9 @@ async function reread(bytes) {
 
 // kordoc reads DOCX formatting per paragraph; put back per-run formatting
 function runsOrWarn(bytes, r) {
+  // DOCX image blocks only name their file; the preview needs the data on the block, as in HWPX
+  const images = new Map((r.images || []).map((i) => [i.filename, i]));
+  for (const b of r.blocks) if (b.type === "image") b.imageData ??= images.get(b.text);
   try { applyDocxRuns(bytes, r.blocks); } catch (e) {
     (r.warnings ||= []).push(`글자 단위 서식을 읽지 못했습니다: ${e?.message || e}`);
   }

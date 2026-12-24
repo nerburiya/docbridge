@@ -54,7 +54,13 @@ kordoc(4.25.97, 버전 고정)은 Node 전용으로 배포된다. `build.mjs`가
 ## 알려진 한계
 
 1. **DOCX 부분 서식**: kordoc DOCX 읽기는 문단 안에 굵은 글자가 하나라도 있으면 문단 전체에 `style.bold`를 붙인다(`collectInline`). 작업 스레드가 DOCX를 읽을 때마다(원본과 다시 읽은 DOCX 탭) `applyDocxRuns()`로 런 서식을 다시 붙인다. 서식이 문단 전체에 같으면 `style`, 섞여 있으면 `spans`에 넣어 kordoc HWPX 읽기와 모양을 맞춘다(그래야 비교가 맞는다). 블록은 글자로 짝지으므로 kordoc 글과 런 글이 정확히 같을 때만 바꾼다. 표 칸 안의 글은 아직 손대지 않는다.
-2. **DOCX → HWPX 서식 보존의 범위**: `src/convert/docx-to-hwpx.js`가 DOCX XML(document, styles, numbering, theme)을 직접 읽어 HWPX 본문을 쓴다. 런 서식(굵게·기울임·밑줄·취소선·크기·글꼴·색), 문단 정렬·들여쓰기·간격·줄 간격, 쪽 나눔, 제목 수준, 표 열 너비·행 높이·병합·세로 정렬·중첩 표, 쪽 크기·방향·여백을 옮긴다. 그림·글상자는 아직 옮기지 않고 경고만 띄운다. 셀 음영, 실선 외 테두리, 머리말·꼬리말, 각주도 아직이다. 목록 번호는 "1. ", "• " 같은 글자로 들어간다. Word 줄 간격 1배(240)는 한글 160%로 비례 환산한다(실측 보정 필요). 패키지 뼈대(header.xml 기본 글꼴·테두리, secPr)는 `markdownToHwpx`로 만든 것을 쓰고, 실패하면 작업 스레드가 Markdown 경유로 대신 만든다.
+2. **DOCX → HWPX 서식 보존의 범위**: `src/convert/docx-to-hwpx.js`가 DOCX XML(document, styles, numbering, theme)을 직접 읽어 HWPX 본문을 쓴다. 런 서식(굵게·기울임·밑줄·취소선·크기·글꼴·색), 문단 정렬·들여쓰기·간격·줄 간격, 쪽 나눔, 제목 수준, 표 열 너비·행 높이·병합·세로 정렬·중첩 표, 쪽 크기·방향·여백, 그림을 옮긴다. 글상자·차트는 아직 옮기지 않고 경고만 띄운다. 셀 음영, 실선 외 테두리, 머리말·꼬리말, 각주도 아직이다. 목록 번호는 "1. ", "• " 같은 글자로 들어간다. Word 줄 간격 1배(240)는 한글 160%로 비례 환산한다(실측 보정 필요). 패키지 뼈대(header.xml 기본 글꼴·테두리, secPr)는 `markdownToHwpx`로 만든 것을 쓰고, 실패하면 작업 스레드가 Markdown 경유로 대신 만든다. 알아 둘 점(한글에서 연 결과로 확인):
+   - 그림은 `w:drawing`과 옛 `w:pict`/`w:object`(VML)를 읽어 BinData와 `hp:pic`으로 쓴다. 글 사이 그림, 자르기(`imgClip`), 떠 있는 그림(배치·기준·정렬)을 옮긴다. 회전은 빼고 경고한다. 묶은 그림은 크기만 맞춰 나란히 놓는다. 묶음·VML·회전·글 앞/뒤 배치는 샘플이 없어 시험하지 않았다.
+   - 한글은 떠 있는 그림의 세로 위치를 그림이 달린 줄부터, Word는 문단 맨 위부터 잰다. 그래서 문단 기준 그림은 문단 맨 앞 런으로 옮긴다.
+   - 한글 본문은 위 여백 + 머리말 여백에서 시작한다. HWPX `top`은 Word `header`, HWPX `header`는 Word `top - header`다(아래쪽도 같다).
+   - 표 행 높이가 안에 든 그림보다 작게 적혀 있으면 한글이 표를 다음 쪽으로 넘긴다. 그래서 그림 높이를 행 높이에 넣는다.
+   - 한글에서 제목(개요 문단)이 약 8pt 오른쪽에서 시작한다. 원인은 아직 보지 않았다.
+   - kordoc DOCX 읽기는 표 안 그림을 문서 끝에 둔다. 그래서 `images.docx` 비교에 왼쪽만 1, 오른쪽만 1이 나온다(파일에는 칸 안에 제대로 들어 있다).
 3. **HWP/HWPX → DOCX 서식 보존의 범위**: 런 서식(굵게·기울임·밑줄·취소선·크기·글꼴·색·장평·자간), 문단 정렬·들여쓰기·간격·줄 간격, 쪽 나눔, 표(열 너비·행 높이·병합·세로 정렬·테두리·음영·칸 여백·중첩 표·표 정렬), 글상자 안 내용(본문으로), 그림, 쪽 크기·방향·여백을 옮긴다. 한글 자동 번호·개요 번호·글머리표는 kordoc HWPX 읽기와 같은 방식으로 세어 글 앞에 "1. ", "가) ", "● " 같은 글자로 넣는다(Word 목록이 아니다. Wingdings 사용자 영역 글머리 부호는 비슷한 유니코드 부호로 바꾼다). 머리말·꼬리말, 각주, 수식, 다단은 아직이다. 제목 수준은 kordoc이 원본에서 찾은 제목을 글로 짝지어 맞춘다(HWPX에는 개요 문단만 표시된다). 알아 둘 점:
    - HWPX `hp:switch`의 `hp:case`(2016 HwpUnitChar)가 실제 HWPUNIT이고 `hp:default`는 두 배 값이다. 문단 여백·줄 간격은 case를 읽는다.
    - 줄 간격은 한글이 저장한 줄 배치(`hp:lineseg`의 vertsize+spacing)로 고정 간격을 쓴다. 한글은 칸의 마지막 줄 뒤 간격을 빼므로, 칸 끝의 한 줄 문단은 줄 높이만 쓴다. 한 줄 문단으로만 된 칸이 한글 배치로 저장된 높이에 들어가면 행 높이를 고정(exact)으로 쓴다. 여러 줄·표·그림이 든 행은 "최소" 높이다(글이 잘리지 않게).
@@ -69,7 +75,7 @@ kordoc(4.25.97, 버전 고정)은 Node 전용으로 배포된다. `build.mjs`가
 ## 다음 단계 (우선순위 순)
 
 1. **HWP/HWPX → DOCX 남은 것**: 쪽 넘침 줄이기(여러 줄 칸의 마지막 줄 간격), 머리말·꼬리말, 각주.
-2. **DOCX → HWPX 남은 서식**: 그림(BinData + `hp:pic`), 셀 음영·테두리, 머리말·꼬리말. 한계 2 참고.
+2. **DOCX → HWPX 남은 서식**: 글상자, 셀 음영·테두리, 머리말·꼬리말. 한계 2 참고.
 3. **정밀 미리보기 탭**: HWP/HWPX는 rhwp(`@rhwp/core`, Rust+WASM, Canvas/SVG 렌더), DOCX는 docx-preview로 실제 쪽 모양을 그린다. 무거우니 탭을 열 때 불러온다(lazy load).
 4. **HWP 바이너리 저장**: kordoc `hwpxToHwp`는 rhwp WASM(풀면 약 32MB)이 필요하다. lazy load로 붙인다.
 5. **비교 강화**: `BlockDiff.cellDiffs`로 표 안의 바뀐 칸을 표시하고, 정밀 미리보기가 생기면 쪽 이미지를 겹쳐 차이를 보여 준다.
@@ -85,8 +91,7 @@ kordoc(4.25.97, 버전 고정)은 Node 전용으로 배포된다. `build.mjs`가
    - 끝 빈 쪽: 문서가 쪽을 꽉 채운 표로 끝나면 Word가 꼭 두는 마지막 문단이 다음 쪽으로 간다. 마지막 표의 마지막 행 높이를 그만큼 줄이는 방법을 검토할 것.
 2. **licbyl 비교 차이 1건**: 원본에서 한 줄인 "… <개정 2022. 1. 13.> (○쪽 중 제○쪽)"이 DOCX 탭에서 두 줄로 나뉜다(달라짐 1, 오른쪽만 1). 글머리표와는 관계없다. 원인은 아직 보지 않았다.
 3. **HWP/HWPX → DOCX 머리말·꼬리말·각주**: section의 `hp:ctrl` 안 `hp:header`/`hp:footer`/`hp:footNote`의 subList를 `readParas()`로 읽어 docx `headers`/`footers`/`footnotes`로 넣는다. 지금은 `readParas()`가 `hp:ctrl`을 건너뛴다.
-4. **DOCX → HWPX 그림**: `readDocx()`가 그림 수만 센다(`ctx.images`). `w:drawing`의 `a:blip r:embed` → `word/_rels/document.xml.rels` → `word/media/*`를 읽어 HWPX `BinData/`와 content.hpf 항목, `hp:pic`을 쓴다. kordoc `markdownToHwpx`의 `images` 옵션 출력물에서 `hp:pic` 모양을 베끼면 된다.
-5. **실제 문서 샘플 추가**: 그림, 가로 방향, 머리말이 있는 공개 문서를 `samples/`에 넣고 `samples/NOTICE.md`에 출처를 적는다.
+4. **실제 문서 샘플 추가**: 가로 방향, 머리말, 묶은 그림이 있는 공개 문서를 `samples/`에 넣고 `samples/NOTICE.md`에 출처를 적는다.
 
 **한글·Word 결과로 확인하는 방법** (Windows, 이 PC에는 한글과 Word가 모두 있다)
 - Word: PowerShell `New-Object -ComObject Word.Application` → `Documents.Open` → `ComputeStatistics(2)`(쪽 수) → `SaveAs(경로, 17)`(PDF).

@@ -8,8 +8,9 @@
 // Carried over: runs (bold, italic, underline, strike, size, font, colour),
 // paragraph alignment, indents, spacing, line spacing, page breaks, headings,
 // lists (marker as text), tables (column widths, row heights, merges, vertical
-// alignment, nested tables) and page size/orientation/margins.
-// Not yet: images and text boxes (counted, reported as a warning), cell shading,
+// alignment, nested tables), pictures (inline and floating, size, crop) and page
+// size/orientation/margins.
+// Not yet: text boxes and charts (counted, reported as a warning), cell shading,
 // borders other than a single solid line, headers/footers, footnotes.
 
 import { unzipSync, zipSync, strFromU8, strToU8 } from "fflate";
@@ -192,7 +193,83 @@ function headingLevel(names, outline) {
   return outline != null && outline < 9 ? Math.min(6, outline + 1) : 0;
 }
 
-const SKIP_IN_RUN = new Set(["w:drawing", "w:pict", "w:object", "mc:AlternateContent"]);
+const HU_EMU = 127; // EMU per HWPUNIT (914400 / 7200)
+const find = (el, name, out = []) => { // all descendants with this name
+  for (const k of kids(el)) { if (k.name === name) out.push(k); find(k, name, out); }
+  return out;
+};
+const PIC_MIME = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", bmp: "image/bmp", tif: "image/tiff", tiff: "image/tiff", emf: "image/x-emf", wmf: "image/x-wmf" };
+
+// Pictures in a w:drawing / w:pict / w:object. Whatever has no usable picture
+// (text box, chart, linked or unsupported file) is counted for the warning.
+function readPictures(el, ctx) {
+  if (el.name === "mc:AlternateContent") {
+    const alt = kid(el, "mc:Choice") || kid(el, "mc:Fallback");
+    return kids(alt).flatMap((k) => readPictures(k, ctx));
+  }
+  const out = [];
+  const add = (relId, w, h, more) => {
+    const file = ctx.rels.get(relId);
+    if (file && PIC_MIME[file.split(".").pop().toLowerCase()] && ctx.has(file) && w > 0 && h > 0) out.push({ file, w, h, ...more });
+    else ctx.skipped++;
+  };
+  if (el.name !== "w:drawing") { // VML: legacy pictures and the preview of an OLE object
+    for (const shape of find(el, "v:shape")) {
+      const data = kid(shape, "v:imagedata");
+      if (!data) { ctx.skipped++; continue; }
+      const len = (k) => {
+        const m = new RegExp(`(?:^|;)\\s*${k}:\\s*([\\d.]+)(pt|in|cm|mm|px)?`).exec(shape.attrs.style || "");
+        return m ? m[1] * { pt: 100, in: 7200, cm: 7200 / 2.54, mm: 720 / 2.54, px: 75 }[m[2] || "px"] : 0;
+      };
+      add(data.attrs["r:id"], len("width"), len("height"));
+    }
+    return out;
+  }
+  const box = kid(el, "wp:inline") || kid(el, "wp:anchor");
+  const pics = find(box, "pic:pic");
+  if (!pics.length || find(box, "wps:txbx").length) ctx.skipped++;
+  const ext = kid(box, "wp:extent");
+  const cx = num(ext, "cx") || 0, cy = num(ext, "cy") || 0;
+  const group = kid(find(box, "wpg:wgp")[0], "wpg:grpSpPr");
+  const chExt = find(group, "a:chExt")[0];
+  for (const pic of pics) {
+    let w = cx, h = cy;
+    const xfrm = kid(kid(pic, "pic:spPr"), "a:xfrm");
+    if (group) {
+      // ponytail: grouped pictures keep their size but are set side by side; nested group scales ignored
+      const e = kid(xfrm, "a:ext");
+      w = (num(e, "cx") || 0) * (cx / (num(chExt, "cx") || cx)); h = (num(e, "cy") || 0) * (cy / (num(chExt, "cy") || cy));
+    }
+    if (num(xfrm, "rot")) ctx.rotated++;
+    const fill = kid(pic, "pic:blipFill"), src = kid(fill, "a:srcRect");
+    const crop = ["l", "t", "r", "b"].map((k) => Math.max(0, (num(src, k) || 0) / 100000));
+    add(kid(fill, "a:blip")?.attrs["r:embed"], w / HU_EMU, h / HU_EMU, {
+      crop: crop.some(Boolean) && crop[0] + crop[2] < 1 && crop[1] + crop[3] < 1 ? crop : undefined,
+      anchor: box.name === "wp:anchor" && !group ? readAnchor(box) : undefined,
+    });
+  }
+  return out;
+}
+
+const H_REL = { page: "PAPER", margin: "PAGE", column: "COLUMN", character: "PARA" };
+const V_REL = { page: "PAPER", margin: "PAGE", paragraph: "PARA", line: "PARA" };
+function readAnchor(a) {
+  const pos = (el, rel, aligns) => {
+    const text = (k) => kid(el, k)?.kids.join("").trim();
+    return { rel: rel[el?.attrs.relativeFrom] || "PAPER", align: aligns[text("wp:align")], off: Math.round((+text("wp:posOffset") || 0) / HU_EMU) };
+  };
+  const wrap = kid(a, "wp:wrapNone") ? (/^(1|true)$/.test(a.attrs.behindDoc || "") ? "BEHIND_TEXT" : "IN_FRONT_OF_TEXT")
+    : kid(a, "wp:wrapTopAndBottom") ? "TOP_AND_BOTTOM" : "SQUARE";
+  const dist = (k) => Math.round((num(a, k) || 0) / HU_EMU);
+  return {
+    wrap, h: pos(kid(a, "wp:positionH"), H_REL, { left: "LEFT", center: "CENTER", right: "RIGHT", inside: "INSIDE", outside: "OUTSIDE" }),
+    v: pos(kid(a, "wp:positionV"), V_REL, { top: "TOP", center: "CENTER", bottom: "BOTTOM" }),
+    byLine: kid(a, "wp:positionV")?.attrs.relativeFrom === "line",
+    dist: [dist("distL"), dist("distR"), dist("distT"), dist("distB")],
+  };
+}
+
+const DRAWN = new Set(["w:drawing", "w:pict", "w:object", "mc:AlternateContent"]);
 
 function collectRuns(el, ctx, baseR, out, para) {
   for (const k of kids(el)) {
@@ -206,17 +283,19 @@ function collectRuns(el, ctx, baseR, out, para) {
           if (c.name === "w:t") push(out, props, c.kids.filter((x) => typeof x === "string").join(""));
           else if (c.name === "w:tab" || c.name === "w:ptab") push(out, props, "\t");
           else if (c.name === "w:br" || c.name === "w:cr") {
-            if (c.attrs["w:type"] === "page" && !out.some((r) => r.text)) para.pageBreak = true;
-            else if (c.attrs["w:type"] !== "page") push(out, props, "\n");
+            if (c.attrs["w:type"] === "page") para[out.some((r) => r.text || r.img) ? "breakAfter" : "pageBreak"] = true;
+            else push(out, props, "\n");
           } else if (c.name === "w:noBreakHyphen") push(out, props, "-");
-          else if (SKIP_IN_RUN.has(c.name)) ctx.images++;
+          else if (DRAWN.has(c.name)) for (const img of readPictures(c, ctx)) out.push({ props, text: "", img });
         }
         break;
       }
       case "w:hyperlink": case "w:ins": case "w:smartTag": case "w:fldSimple": case "w:customXml": case "w:moveTo":
         collectRuns(k, ctx, baseR, out, para); break;
       case "w:sdt": collectRuns(kid(k, "w:sdtContent"), ctx, baseR, out, para); break;
-      case "mc:AlternateContent": ctx.images++; break;
+      case "mc:AlternateContent":
+        for (const img of readPictures(k, ctx)) out.push({ props: baseR, text: "", img });
+        break;
     }
   }
 }
@@ -224,7 +303,7 @@ const same = (a, b) => ["bold", "italic", "underline", "strike", "size", "fontH"
 function push(out, props, text) {
   if (!text) return;
   const last = out[out.length - 1];
-  if (last && same(last.props, props)) last.text += text;
+  if (last && !last.img && same(last.props, props)) last.text += text;
   else out.push({ props, text });
 }
 
@@ -241,6 +320,9 @@ function readPara(p, ctx) {
   const baseR = { ...ctx.styles.defaults.r, ...st.r };
   const para = { kind: "p", pp, runs: [], heading: headingLevel(st.names, pp.outline), pageBreak: !!pp.pageBreak };
   collectRuns(p, ctx, baseR, para.runs, para);
+  // Hangul measures a floating picture from the line it is anchored in, Word from the paragraph's top
+  const atTop = (r) => r.img?.anchor?.v.rel === "PARA" && !r.img.anchor.byLine;
+  para.runs = [...para.runs.filter(atTop), ...para.runs.filter((r) => !atTop(r))];
   if (marker?.text) para.runs.unshift({ props: para.runs[0]?.props || baseR, text: marker.text, marker: true });
   para.empty = { props: baseR };
   return para;
@@ -285,10 +367,12 @@ function readTable(tbl, ctx) {
 function readBody(el, ctx) {
   const out = [];
   for (const k of kids(el)) {
+    const prev = out[out.length - 1];
     if (k.name === "w:p") out.push(readPara(k, ctx));
     else if (k.name === "w:tbl") out.push(readTable(k, ctx));
     else if (k.name === "w:sdt") out.push(...readBody(kid(k, "w:sdtContent"), ctx));
     else if (k.name === "w:customXml") out.push(...readBody(k, ctx));
+    if (prev?.breakAfter && out[out.length - 1] !== prev) out[out.indexOf(prev) + 1].pageBreak = true;
   }
   return out;
 }
@@ -299,8 +383,13 @@ export function readDocx(bytes) {
   const theme = readTheme(part("word/theme/theme1.xml"));
   const ctx = {
     theme, styles: readStyles(part("word/styles.xml"), theme), numbering: readNumbering(part("word/numbering.xml")),
-    counters: {}, images: 0,
+    counters: {}, skipped: 0, rotated: 0, rels: new Map(), has: (n) => !!z[n],
   };
+  const rels = part("word/_rels/document.xml.rels");
+  for (const r of kids(rels && kid(parseXml(rels), "Relationships"), "Relationship")) {
+    const t = r.attrs.Target || "";
+    if (r.attrs.TargetMode !== "External") ctx.rels.set(r.attrs.Id, t[0] === "/" ? t.slice(1) : "word/" + t);
+  }
   const body = kid(kid(parseXml(part("word/document.xml")), "w:document"), "w:body");
   if (!body) throw new Error("DOCX 본문(word/document.xml)을 찾을 수 없습니다");
   const sect = kid(body, "w:sectPr");
@@ -310,7 +399,7 @@ export function readDocx(bytes) {
     top: num(mar, "w:top") ?? 1440, bottom: num(mar, "w:bottom") ?? 1440, left: num(mar, "w:left") ?? 1440, right: num(mar, "w:right") ?? 1440,
     header: num(mar, "w:header") ?? 720, footer: num(mar, "w:footer") ?? 720, gutter: num(mar, "w:gutter") ?? 0,
   };
-  return { page, blocks: readBody(body, ctx), images: ctx.images };
+  return { page, blocks: readBody(body, ctx), skipped: ctx.skipped, rotated: ctx.rotated, file: (n) => z[n] };
 }
 
 // ---------- HWPX writing ----------
@@ -398,9 +487,44 @@ class Header {
   }
 }
 
-function writeRuns(para, head) {
+// Pictures used by the body: one BinData part per media file
+class Pictures {
+  constructor(maxH) { this.maxH = maxH; this.items = new Map(); this.seq = 0; }
+  write(img, maxW) {
+    if (!this.items.has(img.file)) this.items.set(img.file, { id: `image${this.items.size + 1}`, ext: img.file.split(".").pop().toLowerCase() });
+    const { id } = this.items.get(img.file);
+    const a = img.anchor;
+    // Floating pictures may sit in the margins; inline ones must fit the column or cell
+    const fit = a ? 1 : Math.min(1, maxW / img.w, this.maxH / img.h);
+    const w = Math.max(1, Math.round(img.w * fit)), h = Math.max(1, Math.round(img.h * fit));
+    const [l, t, r, b] = img.crop || [0, 0, 0, 0];
+    const fw = Math.round(w / (1 - l - r)), fh = Math.round(h / (1 - t - b)); // size of the uncropped picture
+    const n = 2000000 + ++this.seq;
+    const u32 = (v) => v >>> 0; // Hangul stores negative offsets as unsigned
+    const I = 'e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"';
+    let [dl, dr, dt, db] = a?.dist || [0, 0, 0, 0];
+    // Hangul aligns the outer margin, Word the picture itself
+    if (a?.h.align === "RIGHT") dr = 0; else if (a?.h.align === "LEFT") dl = 0;
+    const pos = a
+      ? `treatAsChar="0" affectLSpacing="0" flowWithText="${a.v.rel === "PARA" ? 1 : 0}" allowOverlap="1" holdAnchorAndSO="0" vertRelTo="${a.v.rel}" horzRelTo="${a.h.rel}" vertAlign="${a.v.align || "TOP"}" horzAlign="${a.h.align || "LEFT"}" vertOffset="${u32(a.v.off)}" horzOffset="${u32(a.h.off)}"`
+      : 'treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="PARA" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"';
+    return `<hp:pic id="${n}" zOrder="${a ? this.seq : 0}" numberingType="PICTURE" textWrap="${a?.wrap || "TOP_AND_BOTTOM"}" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="${n}" reverse="0" xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core">`
+      + `<hp:offset x="0" y="0"/><hp:orgSz width="${w}" height="${h}"/><hp:curSz width="${w}" height="${h}"/><hp:flip horizontal="0" vertical="0"/>`
+      + `<hp:rotationInfo angle="0" centerX="${w >> 1}" centerY="${h >> 1}" rotateimage="1"/>`
+      + `<hp:renderingInfo><hc:transMatrix ${I}/><hc:scaMatrix ${I}/><hc:rotMatrix ${I}/></hp:renderingInfo>`
+      + `<hp:imgRect><hc:pt0 x="0" y="0"/><hc:pt1 x="${w}" y="0"/><hc:pt2 x="${w}" y="${h}"/><hc:pt3 x="0" y="${h}"/></hp:imgRect>`
+      + `<hp:imgClip left="${Math.round(fw * l)}" right="${Math.round(fw * (1 - r))}" top="${Math.round(fh * t)}" bottom="${Math.round(fh * (1 - b))}"/>`
+      + `<hp:inMargin left="0" right="0" top="0" bottom="0"/><hp:imgDim dimwidth="${fw}" dimheight="${fh}"/>`
+      + `<hc:img binaryItemIDRef="${id}" bright="0" contrast="0" effect="REAL_PIC" alpha="0"/><hp:effects/>`
+      + `<hp:sz width="${w}" widthRelTo="ABSOLUTE" height="${h}" heightRelTo="ABSOLUTE" protect="0"/><hp:pos ${pos}/>`
+      + `<hp:outMargin left="${dl}" right="${dr}" top="${dt}" bottom="${db}"/></hp:pic>`;
+  }
+}
+
+function writeRuns(para, head, w) {
   const runs = para.runs.length ? para.runs : [{ props: para.empty.props, text: "" }];
   return runs.map((r) => {
+    if (r.img) return `<hp:run charPrIDRef="${head.char(r.props)}">${head.pics.write(r.img, w)}<hp:t></hp:t></hp:run>`;
     const t = esc(r.text).replace(/\t/g, "<hp:tab/>").replace(/\n/g, "<hp:lineBreak/>");
     return `<hp:run charPrIDRef="${head.char(r.props)}"><hp:t>${t}</hp:t></hp:run>`;
   }).join("");
@@ -410,11 +534,12 @@ function writeBlocks(blocks, head, w, first = "") {
   let out = "";
   for (const b of blocks) {
     if (b.kind === "p") {
-      const runs = writeRuns(b, head);
+      const inner = w - (Math.max(b.pp.left || 0, 0) + Math.max(b.pp.right || 0, 0)) * HU;
+      const runs = writeRuns(b, head, Math.max(inner, 1000));
       out += `<hp:p paraPrIDRef="${head.para(b.pp, b.heading)}" styleIDRef="0"${b.pageBreak ? ' pageBreak="1"' : ""}>`
         + (first ? runs.replace(/^<hp:run charPrIDRef="(\d+)">/, `<hp:run charPrIDRef="$1">${first}`) : runs) + "</hp:p>";
     } else {
-      out += `<hp:p paraPrIDRef="${head.para({}, 0)}" styleIDRef="0"><hp:run charPrIDRef="${head.char({})}">${first}${writeTable(b, head, w)}</hp:run></hp:p>`;
+      out += `<hp:p paraPrIDRef="${head.para({}, 0)}" styleIDRef="0"${b.pageBreak ? ' pageBreak="1"' : ""}><hp:run charPrIDRef="${head.char({})}">${first}${writeTable(b, head, w)}</hp:run></hp:p>`;
     }
     first = "";
   }
@@ -431,7 +556,10 @@ function writeTable(t, head, maxW) {
   cols = cols.map(Math.round);
   const width = cols.reduce((a, b) => a + b, 0);
   const span = (c) => cols.slice(c.col, c.col + c.colSpan).reduce((a, b) => a + b, 0);
-  const rowH = t.rows.map((r) => Math.max((r.height || 0) * HU, 1000));
+  // Hangul lays the table out from the stored heights, so a row must already have room for its pictures
+  const picH = (c) => (c.rowSpan > 1 ? 0 : c.blocks.reduce((sum, b) => sum + (b.kind !== "p" ? 0
+    : Math.max(0, ...b.runs.map((r) => (r.img && !r.img.anchor ? r.img.h * Math.min(1, Math.max(span(c) - 282, 1000) / r.img.w) + 282 : 0)))), 0));
+  const rowH = t.rows.map((r) => Math.round(Math.max((r.height || 0) * HU, 1000, ...r.cells.map(picH))));
   const height = rowH.reduce((a, b) => a + b, 0);
   const rows = t.rows.map((row, r) => "<hp:tr>" + row.cells.map((c) => {
     const cw = span(c);
@@ -462,20 +590,31 @@ export async function docxToHwpx(bytes) {
 
   const p = doc.page;
   const [pw, ph] = p.landscape ? [Math.min(p.w, p.h), Math.max(p.w, p.h)] : [p.w, p.h];
+  // Hangul's body starts at top + header: "top" is paper to header, "header" is header to body
+  const top = Math.min(p.header, p.top), bottom = Math.min(p.footer, p.bottom);
   const secPr = /<hp:secPr[\s\S]*?<\/hp:secPr>(?:<hp:ctrl>[\s\S]*?<\/hp:ctrl>)?/.exec(sec)[0]
     .replace(/<hp:pagePr [^>]*>/, `<hp:pagePr landscape="${p.landscape ? "NARROWLY" : "WIDELY"}" width="${pw * HU}" height="${ph * HU}" gutterType="LEFT_ONLY">`)
-    .replace(/<hp:margin [^>]*\/>/, `<hp:margin header="${p.header * HU}" footer="${p.footer * HU}" gutter="${p.gutter * HU}" left="${p.left * HU}" right="${p.right * HU}" top="${p.top * HU}" bottom="${p.bottom * HU}"/>`);
+    .replace(/<hp:margin [^>]*\/>/, `<hp:margin header="${(p.top - top) * HU}" footer="${(p.bottom - bottom) * HU}" gutter="${p.gutter * HU}" left="${p.left * HU}" right="${p.right * HU}" top="${top * HU}" bottom="${bottom * HU}"/>`);
   const blocks = doc.blocks.length ? doc.blocks : [{ kind: "p", pp: {}, runs: [], empty: { props: {} } }];
   const bodyW = (p.w - p.left - p.right) * HU;
+  head.pics = new Pictures((p.h - p.top - p.bottom) * HU);
   const body = writeBlocks(blocks, head, bodyW, secPr);
   const section = sec.replace(/(<hs:sec[^>]*>)[\s\S]*(<\/hs:sec>)/, (_, a, b) => `${a}${body}${b}`);
 
+  let items = "";
+  for (const [file, { id, ext }] of head.pics.items) {
+    z[`BinData/${id}.${ext}`] = doc.file(file);
+    items += `<opf:item id="${id}" href="BinData/${id}.${ext}" media-type="${PIC_MIME[ext]}" isEmbeded="1"/>`;
+  }
+  z["Contents/content.hpf"] = strToU8(strFromU8(z["Contents/content.hpf"]).replace("</opf:manifest>", items + "</opf:manifest>"));
   z["Contents/header.xml"] = strToU8(head.toString());
   z["Contents/section0.xml"] = strToU8(section);
   if (z["Preview/PrvText.txt"]) z["Preview/PrvText.txt"] = strToU8(plainText(doc.blocks).slice(0, 1024));
   const files = {};
   for (const [name, data] of Object.entries(z)) if (!name.endsWith("/")) files[name] = name === "mimetype" ? [data, { level: 0 }] : data;
-  const warnings = doc.images ? [`그림·글상자 ${doc.images}개는 아직 HWPX로 옮기지 않습니다.`] : [];
+  const warnings = [];
+  if (doc.skipped) warnings.push(`글상자·차트 등 ${doc.skipped}개는 아직 HWPX로 옮기지 않습니다.`);
+  if (doc.rotated) warnings.push(`그림 ${doc.rotated}개의 회전은 옮기지 않았습니다.`);
   return { data: zipSync(files), warnings };
 }
 
