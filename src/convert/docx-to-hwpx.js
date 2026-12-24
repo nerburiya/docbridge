@@ -8,10 +8,11 @@
 // Carried over: runs (bold, italic, underline, strike, size, font, colour),
 // paragraph alignment, indents, spacing, line spacing, page breaks, headings,
 // lists (marker as text), tables (column widths, row heights, merges, vertical
-// alignment, nested tables), pictures (inline and floating, size, crop) and page
+// alignment, borders and shading from the table, its style and the cells, nested
+// tables), pictures (inline and floating, size, crop) and page
 // size/orientation/margins, headers/footers with page numbers, footnotes and endnotes.
-// Not yet: text boxes and charts (counted, reported as a warning), cell shading,
-// borders other than a single solid line, a separate first-page header.
+// Not yet: text boxes and charts (counted, reported as a warning), a separate
+// first-page header.
 
 import { unzipSync, zipSync, strFromU8, strToU8 } from "fflate";
 import { markdownToHwpx } from "kordoc";
@@ -107,6 +108,106 @@ function readTheme(xml) {
   return t;
 }
 
+// ---------- table borders and shading ----------
+const SIDES = ["top", "left", "bottom", "right", "insideH", "insideV"];
+function readBorders(el) {
+  const out = {};
+  for (const side of SIDES) {
+    const b = kid(el, "w:" + side) || kid(el, { left: "w:start", right: "w:end" }[side]);
+    if (!b) continue;
+    const type = val(b), color = b.attrs["w:color"];
+    out[side] = !type || type === "nil" || type === "none" ? { type: null }
+      : { type, sz: num(b, "w:sz") || 4, color: /^[0-9a-f]{6}$/i.test(color || "") ? "#" + color.toUpperCase() : "#000000" };
+  }
+  return out;
+}
+// "#RRGGBB", null for no fill, undefined when nothing is said
+function readShade(el) {
+  const s = kid(el, "w:shd");
+  if (!s) return undefined;
+  const rgb = (a, auto) => (/^[0-9a-f]{6}$/i.test(s.attrs[a] || "") ? s.attrs[a] : auto);
+  const type = val(s) || "clear", pct = type === "solid" ? 1 : /^pct(\d+)$/.test(type) ? +type.slice(3) / 100 : 0;
+  if (!pct) { const f = rgb("w:fill"); return f && type !== "nil" ? "#" + f.toUpperCase() : null; }
+  const ink = rgb("w:color", "000000"), paper = rgb("w:fill", "FFFFFF");
+  const mix = (i) => Math.round(parseInt(ink.slice(i, i + 2), 16) * pct + parseInt(paper.slice(i, i + 2), 16) * (1 - pct));
+  return "#" + [0, 2, 4].map((i) => mix(i).toString(16).padStart(2, "0")).join("").toUpperCase();
+}
+function tableStyle(s, theme) {
+  const tblPr = kid(s, "w:tblPr"), part = (el) => def({
+    p: paraProps(kid(el, "w:pPr")), r: runProps(kid(el, "w:rPr"), theme),
+    borders: readBorders(kid(kid(el, "w:tcPr"), "w:tcBorders")), shade: readShade(kid(el, "w:tcPr")),
+  });
+  return {
+    borders: readBorders(kid(tblPr, "w:tblBorders")), whole: part(s),
+    cond: Object.fromEntries(kids(s, "w:tblStylePr").map((c) => [c.attrs["w:type"], part(c)])),
+    rowBand: num(kid(tblPr, "w:tblStyleRowBandSize"), "w:val"), colBand: num(kid(tblPr, "w:tblStyleColBandSize"), "w:val"),
+  };
+}
+const mergePart = (a = {}, b = {}) => ({ p: { ...a.p, ...b.p }, r: { ...a.r, ...b.r }, borders: { ...a.borders, ...b.borders }, shade: b.shade !== undefined ? b.shade : a.shade });
+function resolveTableStyle(styles, id, seen = new Set()) {
+  const s = styles.get(id)?.table;
+  if (!s || seen.has(id)) return { borders: {}, whole: {}, cond: {}, rowBand: 1, colBand: 1 };
+  seen.add(id);
+  const base = resolveTableStyle(styles, styles.get(id).basedOn, seen), cond = { ...base.cond };
+  for (const [k, v] of Object.entries(s.cond)) cond[k] = mergePart(cond[k], v);
+  return { borders: { ...base.borders, ...s.borders }, whole: mergePart(base.whole, s.whole), cond, rowBand: s.rowBand || base.rowBand, colBand: s.colBand || base.colBand };
+}
+
+// Parts of the table style that apply to a cell, weakest first, each with the block of cells it covers
+function styleParts(st, look, r, c, rows, cols) {
+  const val = parseInt(look?.attrs["w:val"] || "0", 16);
+  const has = (name, bit) => { const a = look?.attrs["w:" + name]; return a != null ? /^(1|true|on)$/.test(a) : !!(val & bit); };
+  const fr = has("firstRow", 0x20), lr = has("lastRow", 0x40), fc = has("firstColumn", 0x80), lc = has("lastColumn", 0x100);
+  const all = { r0: 0, r1: rows - 1, c0: 0, c1: cols - 1 }, out = [];
+  const add = (name, area) => { if (st.cond[name]) out.push({ ...st.cond[name], area: { ...all, ...area } }); };
+  const band = (i, first, last, n, size) => {
+    if ((first && i === 0) || (last && i === n - 1)) return null;
+    const k = Math.floor((i - (first ? 1 : 0)) / size), from = k * size + (first ? 1 : 0);
+    return { odd: k % 2 === 0, from, to: Math.min(from + size - 1, n - 1 - (last ? 1 : 0)) };
+  };
+  const v = !has("noVBand", 0x400) && band(c, fc, lc, cols, st.colBand), h = !has("noHBand", 0x200) && band(r, fr, lr, rows, st.rowBand);
+  if (v) add(v.odd ? "band1Vert" : "band2Vert", { c0: v.from, c1: v.to });
+  if (h) add(h.odd ? "band1Horz" : "band2Horz", { r0: h.from, r1: h.to });
+  const top = fr && r === 0, bottom = lr && r === rows - 1, left = fc && c === 0, right = lc && c === cols - 1;
+  if (left) add("firstCol", { c1: 0 });
+  if (right) add("lastCol", { c0: cols - 1 });
+  if (top) add("firstRow", { r1: 0 });
+  if (bottom) add("lastRow", { r0: rows - 1 });
+  const corner = (name) => add(name, { r0: r, r1: r, c0: c, c1: c });
+  if (top && left) corner("nwCell"); if (top && right) corner("neCell");
+  if (bottom && left) corner("swCell"); if (bottom && right) corner("seCell");
+  return out;
+}
+
+const LINES = { double: 2, triple: 3 };
+// Two cells share an edge: a line beats none, the cell's own beats the table's, then heavier, then darker
+function strongerBorder(a, b) {
+  if (!a?.type || !b?.type) return a?.type ? a : b?.type ? b : null;
+  const rank = (x) => [x.own ? 1 : 0, x.sz * (LINES[x.type] || 1), -parseInt(x.color.slice(1, 3), 16) - parseInt(x.color.slice(3, 5), 16) - parseInt(x.color.slice(5), 16)];
+  const ra = rank(a), rb = rank(b), i = ra.findIndex((v, k) => v !== rb[k]);
+  return i < 0 || ra[i] > rb[i] ? a : b;
+}
+const sameBorder = (a, b) => (!a && !b) || (a && b && a.type === b.type && a.sz === b.sz && a.color === b.color);
+
+function settleBorders(rows, cols) {
+  const owner = rows.map(() => new Array(cols));
+  rows.forEach((row, r) => row.cells.forEach((c) => {
+    for (let i = r; i < Math.min(rows.length, r + c.rowSpan); i++) for (let j = c.col; j < c.col + c.colSpan; j++) owner[i][j] = c;
+  }));
+  const settled = rows.map((row, r) => row.cells.map((c) => {
+    const line = (n, f) => Array.from({ length: n }, (_, i) => f(i));
+    const across = {
+      top: line(c.colSpan, (i) => owner[r - 1]?.[c.col + i]?.edges.bottom), bottom: line(c.colSpan, (i) => owner[r + c.rowSpan]?.[c.col + i]?.edges.top),
+      left: line(c.rowSpan, (i) => owner[r + i]?.[c.col - 1]?.edges.right), right: line(c.rowSpan, (i) => owner[r + i]?.[c.col + c.colSpan]?.edges.left),
+    };
+    return Object.fromEntries(Object.entries(across).map(([side, others]) => {
+      const won = others.map((o) => strongerBorder(c.edges[side], o));
+      return [side, won.every((x) => sameBorder(x, won[0])) ? won[0] : null]; // several neighbours that differ draw their own part
+    }));
+  }));
+  rows.forEach((row, r) => row.cells.forEach((c, i) => { c.edges = settled[r][i]; }));
+}
+
 function readStyles(xml, theme) {
   const styles = new Map();
   const out = { styles, defaults: { p: {}, r: {} }, defaultP: undefined };
@@ -120,8 +221,10 @@ function readStyles(xml, theme) {
     styles.set(id, {
       type: s.attrs["w:type"], name: val(kid(s, "w:name")) || id, basedOn: val(kid(s, "w:basedOn")),
       p: paraProps(kid(s, "w:pPr")), r: runProps(kid(s, "w:rPr"), theme),
+      table: s.attrs["w:type"] === "table" ? tableStyle(s, theme) : undefined,
     });
     if (s.attrs["w:default"] === "1" && s.attrs["w:type"] === "paragraph") out.defaultP = id;
+    if (s.attrs["w:default"] === "1" && s.attrs["w:type"] === "table") out.defaultT = id;
   }
   return out;
 }
@@ -343,13 +446,14 @@ function readPara(p, ctx) {
   const pPr = kid(p, "w:pPr");
   const st = resolveStyle(ctx.styles.styles, val(kid(pPr, "w:pStyle")) || ctx.styles.defaultP);
   const direct = paraProps(pPr);
-  let pp = { ...ctx.styles.defaults.p, ...st.p, ...direct };
+  const base = { ...ctx.styles.defaults.p, ...ctx.cell?.p, ...st.p }; // a table style sits below the paragraph style
+  let pp = { ...base, ...direct };
   let marker = null;
   if (pp.numId && pp.numId !== "0") {
     marker = listMarker(ctx, pp.numId, pp.ilvl ?? 0);
-    if (marker) pp = { ...ctx.styles.defaults.p, ...st.p, ...marker.p, ...direct };
+    if (marker) pp = { ...base, ...marker.p, ...direct };
   }
-  const baseR = { ...ctx.styles.defaults.r, ...st.r };
+  const baseR = { ...ctx.styles.defaults.r, ...ctx.cell?.r, ...st.r };
   const para = { kind: "p", pp, runs: [], heading: headingLevel(st.names, pp.outline), pageBreak: !!pp.pageBreak, fields: [] };
   collectRuns(p, ctx, baseR, para.runs, para);
   // Hangul measures a floating picture from the line it is anchored in, Word from the paragraph's top
@@ -363,20 +467,39 @@ function readPara(p, ctx) {
 function readTable(tbl, ctx) {
   const grid = kids(kid(tbl, "w:tblGrid"), "w:gridCol").map((g) => num(g, "w:w") || 0);
   const rows = [];
-  for (const tr of kids(tbl, "w:tr")) {
+  const tblPr = kid(tbl, "w:tblPr"), look = kid(tblPr, "w:tblLook");
+  const st = resolveTableStyle(ctx.styles.styles, val(kid(tblPr, "w:tblStyle")) || ctx.styles.defaultT);
+  const direct = readBorders(kid(tblPr, "w:tblBorders"));
+  const trs = kids(tbl, "w:tr"), nCols = grid.length || 1;
+  const outer = ctx.cell;
+  for (const [r, tr] of trs.entries()) {
     const trPr = kid(tr, "w:trPr");
+    const rowDirect = { ...direct, ...readBorders(kid(kid(tr, "w:tblPrEx"), "w:tblBorders")) };
     const row = { height: num(kid(trPr, "w:trHeight"), "w:val"), header: !!on(kid(trPr, "w:tblHeader")), cells: [] };
     let col = num(kid(trPr, "w:gridBefore"), "w:val") || 0;
     for (const tc of kids(tr, "w:tc")) {
       const tcPr = kid(tc, "w:tcPr");
       const span = num(kid(tcPr, "w:gridSpan"), "w:val") || 1;
       const vm = kid(tcPr, "w:vMerge");
+      const parts = styleParts(st, look, r, col, trs.length, nCols);
+      const merged = parts.reduce(mergePart, st.whole), last = col + span - 1;
+      const own = readBorders(kid(tcPr, "w:tcBorders"));
+      const pick = (b, side, area) => b[{ top: r === area.r0, bottom: r === area.r1, left: col === area.c0, right: last >= area.c1 }[side] ? side : side === "top" || side === "bottom" ? "insideH" : "insideV"];
+      const all = { r0: 0, r1: trs.length - 1, c0: 0, c1: nCols - 1 };
+      const edges = Object.fromEntries(["top", "left", "bottom", "right"].map((side) => {
+        const layers = [pick(st.borders, side, all), pick(st.whole.borders || {}, side, all), ...parts.map((p) => pick(p.borders, side, p.area)), pick(rowDirect, side, all)];
+        return [side, own[side] ? { ...own[side], own: true } : layers.filter(Boolean).at(-1)];
+      }));
+      const shade = readShade(tcPr);
+      ctx.cell = { p: { ...outer?.p, ...merged.p }, r: { ...outer?.r, ...merged.r } };
       row.cells.push({
         col, colSpan: span, rowSpan: 1, width: num(kid(tcPr, "w:tcW"), "w:w"),
         merge: vm ? (val(vm) === "restart" ? "restart" : "cont") : null,
         vAlign: { center: "CENTER", bottom: "BOTTOM" }[val(kid(tcPr, "w:vAlign"))] || "TOP",
+        edges, fill: shade !== undefined ? shade : merged.shade,
         blocks: readBody(tc, ctx),
       });
+      ctx.cell = outer;
       col += span;
     }
     rows.push(row);
@@ -387,13 +510,14 @@ function readTable(tbl, ctx) {
       if (c.merge !== "cont") return true;
       for (let u = r - 1; u >= 0; u--) {
         const a = rows[u].cells.find((x) => x.col === c.col && x.merge !== "cont");
-        if (a) { a.rowSpan = r - u + 1; return false; }
+        if (a) { a.rowSpan = r - u + 1; a.edges.bottom = c.edges.bottom; return false; }
       }
       return true;
     });
   });
   const cols = Math.max(grid.length, ...rows.map((r) => r.cells.reduce((m, c) => Math.max(m, c.col + c.colSpan), 0)));
-  return { kind: "tbl", grid, cols, rows };
+  settleBorders(rows, cols);
+  return { kind: "tbl", grid, cols, rows, align: { center: "CENTER", right: "RIGHT", end: "RIGHT" }[val(kid(tblPr, "w:jc"))] || "LEFT" };
 }
 
 function readBody(el, ctx) {
@@ -494,6 +618,10 @@ const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, 
 const LANGS = ["HANGUL", "LATIN", "HANJA", "JAPANESE", "OTHER", "SYMBOL", "USER"];
 const ALL7 = (v) => `hangul="${v}" latin="${v}" hanja="${v}" japanese="${v}" other="${v}" symbol="${v}" user="${v}"`;
 
+const WIDTHS = [0.1, 0.12, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 1, 1.5, 2, 3, 4, 5];
+const LINE_TYPE = [[/^triple|^thinThickThin/, "SLIM_THICK_SLIM"], [/^thinThick/, "SLIM_THICK"], [/^thickThin/, "THICK_SLIM"], [/^doubleWave/, "DOUBLEWAVE"], [/^wave/, "WAVE"],
+  [/^double/, "DOUBLE_SLIM"], [/^dotDotDash/, "DASH_DOT_DOT"], [/^dotDash|^dashDot/, "DASH_DOT"], [/^dotted/, "DOT"], [/^dash/, "DASH"]];
+
 class Header {
   constructor(xml) {
     this.xml = xml;
@@ -502,6 +630,7 @@ class Header {
     this.baseFonts = this.fonts.length;
     this.chars = new Map(); this.charNext = this.count("charProperties");
     this.paras = new Map(); this.paraNext = this.count("paraProperties");
+    this.fills = new Map(); this.fillNext = this.count("borderFills") + 1; // ids start at 1
   }
   count(tag) { return +new RegExp(`<hh:${tag} itemCnt="(\\d+)"`).exec(this.xml)[1]; }
   font(name) {
@@ -553,6 +682,25 @@ class Header {
     }
     return /id="(\d+)"/.exec(this.paras.get(key))[1];
   }
+  // Borders and background of a cell
+  fill(edges, face) {
+    const line = (side) => {
+      const b = edges[side];
+      if (!b) return `<hh:${side}Border type="NONE" width="0.1 mm" color="#000000"/>`;
+      const type = LINE_TYPE.find(([re]) => re.test(b.type))?.[1] || "SOLID";
+      // Word gives the thickness of one line in 1/8 pt, Hangul that of the whole border in fixed steps
+      const mm = (b.sz / 8) * (25.4 / 72) * (/DOUBLE|THICK/.test(type) ? 3 : 1);
+      const width = WIDTHS.reduce((a, w) => (Math.abs(w - mm) < Math.abs(a - mm) ? w : a));
+      return `<hh:${side}Border type="${type}" width="${width} mm" color="${b.color}"/>`;
+    };
+    const body = ["left", "right", "top", "bottom"].map(line).join("")
+      + (face ? `<hc:fillBrush xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core"><hc:winBrush faceColor="${face}" hatchColor="#999999" alpha="0"/></hc:fillBrush>` : "");
+    if (!this.fills.has(body)) {
+      const id = this.fillNext++;
+      this.fills.set(body, `<hh:borderFill id="${id}" threeD="0" shadow="0" centerLine="NONE" breakCellSeparateLine="0"><hh:slash type="NONE" Crooked="0" isCounter="0"/><hh:backSlash type="NONE" Crooked="0" isCounter="0"/>${body}</hh:borderFill>`);
+    }
+    return /id="(\d+)"/.exec(this.fills.get(body))[1];
+  }
   toString() {
     let x = this.xml;
     const add = (tag, items, next) => {
@@ -561,6 +709,7 @@ class Header {
     };
     add("charProperties", this.chars, this.charNext);
     add("paraProperties", this.paras, this.paraNext);
+    add("borderFills", this.fills, this.fillNext - 1);
     const extra = this.fonts.slice(this.baseFonts);
     if (extra.length) {
       for (const lang of LANGS) {
@@ -662,7 +811,7 @@ function writeTable(t, head, maxW) {
   const rows = t.rows.map((row, r) => "<hp:tr>" + row.cells.map((c) => {
     const cw = span(c);
     const body = writeBlocks(c.blocks.length ? c.blocks : [{ kind: "p", pp: {}, runs: [], empty: { props: {} } }], head, Math.max(cw - 282, 1000));
-    return `<hp:tc name="" header="${row.header ? 1 : 0}" hasMargin="0" protect="0" editable="1" dirty="0" borderFillIDRef="2">`
+    return `<hp:tc name="" header="${row.header ? 1 : 0}" hasMargin="0" protect="0" editable="1" dirty="0" borderFillIDRef="${head.fill(c.edges, c.fill)}">`
       + `<hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="${c.vAlign}" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">${body}</hp:subList>`
       + `<hp:cellAddr colAddr="${c.col}" rowAddr="${r}"/><hp:cellSpan colSpan="${c.colSpan}" rowSpan="${c.rowSpan}"/>`
       + `<hp:cellSz width="${cw}" height="${rowH.slice(r, r + c.rowSpan).reduce((a, b) => a + b, 0)}"/>`
@@ -670,7 +819,7 @@ function writeTable(t, head, maxW) {
   }).join("") + "</hp:tr>").join("");
   return `<hp:tbl id="${++tableId}" zOrder="0" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="CELL" repeatHeader="${t.rows[0]?.header ? 1 : 0}" rowCnt="${t.rows.length}" colCnt="${t.cols}" cellSpacing="0" borderFillIDRef="2" noShading="0">`
     + `<hp:sz width="${width}" widthRelTo="ABSOLUTE" height="${height}" heightRelTo="ABSOLUTE" protect="0"/>`
-    + '<hp:pos treatAsChar="0" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/>'
+    + '<hp:pos treatAsChar="0" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="' + t.align + '" vertOffset="0" horzOffset="0"/>'
     + '<hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:inMargin left="510" right="510" top="141" bottom="141"/>'
     + rows + "</hp:tbl>";
 }

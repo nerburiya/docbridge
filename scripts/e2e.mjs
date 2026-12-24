@@ -150,6 +150,19 @@ for (const sample of samples) {
           const foot = (xml.match(/<hp:footNote /g) || []).length, end = (xml.match(/<hp:endNote /g) || []).length;
           check(header && number && foot === 2 && end === 1, `download ${f}: header (${header}), page number (${number}), ${foot} footnotes, ${end} endnote`);
         }
+        if (sample === "tables.docx") {
+          // borders and background Hangul will draw for the cell with this text
+          const fills = new Map([...strFromU8(z["Contents/header.xml"]).matchAll(/<hh:borderFill id="(\d+)"[\s\S]*?<\/hh:borderFill>/g)].map((m) => [m[1], m[0]]));
+          const cells = (text) => xml.split("<hp:tc ").slice(1).filter((c) => c.includes(`<hp:t>${text}</hp:t>`)).map((c) => fills.get(/borderFillIDRef="(\d+)"/.exec(c)[1]));
+          const has = (cell, side, type, more = "") => new RegExp(`<hh:${side}Border type="${type}"${more}`).test(cell);
+          const face = (cell) => /faceColor="([^"]+)"/.exec(cell)?.[1];
+          const [styled, direct, plain] = cells("1-1");
+          const style = face(styled) === "#156082" && face(cells("2-2")[0]) === "#C1E4F5" && !face(cells("3-2")[0]);
+          const shade = face(direct) === "#FFE0C0" && face(cells("2-1")[1]) === "#D0F0D0";
+          const lines = has(direct, "top", "SOLID", ' width="0.[78] mm"') && has(direct, "left", "NONE") && has(cells("3-2")[1], "bottom", "DOUBLE_SLIM", '[^>]*color="#FF0000"') && has(cells("2-3")[1], "bottom", "DASH") && has(cells("3-3")[1], "top", "DASH");
+          const none = ["left", "right", "top", "bottom"].every((s) => has(plain, s, "NONE"));
+          check(style && shade && lines && none, `download ${f}: table style (${style}), cell shading (${shade}), borders (${lines}), borderless table (${none})`);
+        }
         if (sample === "images.docx") {
           const pics = xml.match(/<hp:pic [\s\S]*?<\/hp:pic>/g) || [];
           const stored = pics.every((p) => { const id = /binaryItemIDRef="(\w+)"/.exec(p)[1]; return Object.keys(z).some((n) => n.startsWith(`BinData/${id}.`) && z[n].length); });
