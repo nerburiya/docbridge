@@ -88,7 +88,7 @@ for (const sample of samples) {
   const stats = await page.$eval("#stats", (s) => s.innerText.replace(/\s+/g, " "));
   check(true, `compare ${await page.$eval("#left", (s) => s.selectedOptions[0].text)} ↔ ${await page.$eval("#right", (s) => s.selectedOptions[0].text)}: ${stats}`);
   // HWP/HWPX conversions must not lose, split or join any line
-  if (!sample.endsWith(".docx")) check(/달라짐 0 왼쪽만 0 오른쪽만 0/.test(stats), "compare has no differences");
+  if (!sample.endsWith(".docx") || sample === "notes.docx") check(/달라짐 0 왼쪽만 0 오른쪽만 0/.test(stats), "compare has no differences");
   // DOCX original shows run-level formatting, so it lines up with its HWPX (sample.docx has one partly bold paragraph)
   if (sample.endsWith(".docx")) {
     const partBold = await page.$$eval("strong", (ss) => ss.some((s) => s.closest(".blk") && s.closest(".blk").innerText.trim().length > s.innerText.length + 5));
@@ -114,6 +114,13 @@ for (const sample of samples) {
         const texts = r.blocks.map((b) => `${b.type}:${b.text}`);
         const ok = ["heading:2. 둘째 개요", "paragraph:3. 번호 셋", "paragraph:● 글머리 나"].every((t) => texts.includes(t));
         check(ok && /달라짐 0 왼쪽만 0 오른쪽만 0/.test(stats), `download ${f}: keeps outline/paragraph numbers and bullets (${ok}), compare equal`);
+      } else if (sample === "notes.hwpx" && f.endsWith(".docx")) {
+        const z = unzipSync(bytes), part = (re) => Object.keys(z).filter((n) => re.test(n)).map((n) => strFromU8(z[n])).join("");
+        const header = part(/word\/header\d+\.xml$/).includes("2026년 사업 보고서");
+        const number = /<w:instrText[^>]*>\s*PAGE\b/.test(part(/word\/footer\d+\.xml$/));
+        const notes = part(/word\/footnotes\.xml$/).includes("둘째 각주입니다.") && part(/word\/endnotes\.xml$/).includes("미주입니다.");
+        const refs = (part(/word\/document\.xml$/).match(/<w:(footnote|endnote)Reference /g) || []).length;
+        check(header && number && notes && refs === 3, `download ${f}: header (${header}), page number (${number}), notes (${notes}), ${refs} note marks`);
       } else if (!sample.endsWith(".docx") && f.endsWith(".docx")) {
         const xml = strFromU8(unzipSync(bytes)["word/document.xml"]);
         const aligned = /<w:jc w:val="(center|right|both)"\/>/.test(xml);
@@ -123,7 +130,12 @@ for (const sample of samples) {
       }
       // DOCX -> HWPX keeps run formatting and sizes (sample.docx has a bold run and a 14 pt heading)
       if (sample.endsWith(".docx") && f.endsWith(".hwpx")) {
-        const bold = r.blocks.some((b) => b.spans?.some((s) => s.bold) && !b.spans.every((s) => s.bold));
+        // from the file itself: kordoc reports no spans for a paragraph with a footnote
+        const boldIds = new Set([...strFromU8(unzipSync(bytes)["Contents/header.xml"]).matchAll(/<hh:charPr id="(\d+)"(?:(?!<\/hh:charPr>)[\s\S])*<hh:bold\/>/g)].map((m) => m[1]));
+        const bold = strFromU8(unzipSync(bytes)["Contents/section0.xml"]).split("<hp:p ").some((p) => {
+          const runs = [...p.matchAll(/<hp:run charPrIDRef="(\d+)"><hp:t>[^<]/g)].map((m) => boldIds.has(m[1]));
+          return runs.includes(true) && runs.includes(false);
+        });
         const sized = r.blocks.some((b) => b.type === "heading" && b.style?.fontSize !== 10);
         check(bold && sized, `download ${f}: keeps run-level bold (${bold}) and font sizes (${sized})`);
         const z = unzipSync(bytes), xml = strFromU8(z["Contents/section0.xml"]);
@@ -132,6 +144,12 @@ for (const sample of samples) {
         const mar = /<w:pgMar [^>]*>/.exec(strFromU8(unzipSync(await readFile(path.join(dist, "samples", sample)))["word/document.xml"]))[0];
         const tw = (k) => +new RegExp(`w:${k}="(\\d+)"`).exec(mar)[1] * 5;
         check(+m[1] + +m[3] === tw("top") && +m[2] + +m[4] === tw("bottom"), `download ${f}: page margins match Word`);
+        if (sample === "notes.docx") {
+          const header = /<hp:header [^>]*applyPageType="BOTH">(?:(?!<\/hp:header>)[\s\S])*2026년 사업 보고서/.test(xml);
+          const number = /<hp:footer (?:(?!<\/hp:footer>)[\s\S])*numType="PAGE"/.test(xml);
+          const foot = (xml.match(/<hp:footNote /g) || []).length, end = (xml.match(/<hp:endNote /g) || []).length;
+          check(header && number && foot === 2 && end === 1, `download ${f}: header (${header}), page number (${number}), ${foot} footnotes, ${end} endnote`);
+        }
         if (sample === "images.docx") {
           const pics = xml.match(/<hp:pic [\s\S]*?<\/hp:pic>/g) || [];
           const stored = pics.every((p) => { const id = /binaryItemIDRef="(\w+)"/.exec(p)[1]; return Object.keys(z).some((n) => n.startsWith(`BinData/${id}.`) && z[n].length); });

@@ -93,7 +93,8 @@ async function open(name, bytes) {
       if (hwpx) {
         try {
           const headings = src.blocks.filter((b) => b.type === "heading").map((b) => ({ text: b.text, level: b.level }));
-          return { bytes: await hwpxToDocx(hwpx, { title: base, headings }), note: "서식 보존 변환(docbridge)", warnings: nested };
+          const r = await hwpxToDocx(hwpx, { title: base, headings });
+          return { bytes: r.data, note: "서식 보존 변환(docbridge)", warnings: [...nested, ...r.warnings] };
         } catch (e) {
           nested.push(`서식 보존 변환에 실패해 구조 변환으로 만들었습니다: ${e?.message || e}`);
         }
@@ -140,6 +141,12 @@ function lines(blocks, top, out = []) {
         if (c.blocks?.length) lines(c.blocks, i, out);
         else for (const t of (c.text || "").split("\n")) put(t, i);
       }
+    } else if (b.footnoteText) {
+      // From HWPX kordoc writes "1)" into the text and in front of each note; from DOCX neither
+      let text = b.text || "";
+      const notes = b.footnoteText.split(/;\s+(?=\d+\))/).map((t) => t.replace(/^(\d+\))\s*/, (_, mark) => { text = text.replace(mark, ""); return ""; }));
+      for (const t of text.split("\n")) put(t, i);
+      put(notes.join(" "), i);
     } else if (b.type === "image") out.push({ e: { type: "image", text: "" }, i });
     else for (const t of (b.text || "").split("\n")) put(t, i);
     if (b.children) lines(b.children, i, out);

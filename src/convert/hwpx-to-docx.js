@@ -6,15 +6,16 @@
 // colour), paragraph alignment, indents, spacing, line spacing, page breaks,
 // tables (column widths, row heights, merges, vertical alignment, borders,
 // shading, nested tables), text box contents (as body text, like kordoc does),
-// images, page size/orientation/margins.
+// images, headers/footers (both/odd/even pages, page numbers), footnotes and endnotes,
+// page size/orientation/margins.
 // Hangul automatic numbering, outline numbers and bullets become plain text in front of the
-// paragraph, the way kordoc reads them. Not yet: headers/footers, footnotes, equations,
-// multi-column layout.
+// paragraph, the way kordoc reads them. Not yet: headers that change mid-document,
+// equations, multi-column layout.
 
 import {
   Document, Packer, Paragraph, TextRun, Tab, Table, TableRow, TableCell, ImageRun, HeadingLevel,
   WidthType, AlignmentType, BorderStyle, LineRuleType, VerticalAlign, ShadingType, PageOrientation,
-  HeightRule, TableLayoutType, TableBorders,
+  HeightRule, TableLayoutType, TableBorders, Header, Footer, PageNumber, FootnoteReferenceRun, EndnoteReferenceRun,
 } from "docx";
 import { unzipSync, strFromU8 } from "fflate";
 import { parseXml, kids, kid, FMT } from "./docx-to-hwpx.js";
@@ -138,6 +139,28 @@ function paraMarker(head, ctx) {
 
 const SHAPES = new Set(["hp:rect", "hp:ellipse", "hp:polygon", "hp:arc", "hp:curve", "hp:container"]);
 
+const PAGE_FIELD = { PAGE: PageNumber.CURRENT, TOTAL_PAGE: PageNumber.TOTAL_PAGES };
+
+// Headers, footers, notes and page numbers. Returns the runs that stay in the paragraph.
+function readCtrl(ctrl, cp, ctx) {
+  const out = [];
+  for (const c of kids(ctrl)) {
+    const sub = kid(c, "hp:subList");
+    if (c.name === "hp:header" || c.name === "hp:footer") {
+      ctx.hf.push({ kind: c.name.slice(3), page: at(c, "applyPageType") || "BOTH", vAlign: at(sub, "vertAlign"), blocks: readParas(sub, ctx) });
+    } else if (c.name === "hp:footNote" || c.name === "hp:endNote") {
+      out.push({ ...cp, text: "", note: { end: c.name === "hp:endNote", blocks: readParas(sub, ctx) } });
+    } else if (c.name === "hp:autoNum" && PAGE_FIELD[at(c, "numType")]) { // a note's own number is drawn by Word
+      ctx.pageFmt ||= at(kid(c, "hp:autoNumFormat"), "type");
+      out.push({ ...cp, text: "", field: PAGE_FIELD[at(c, "numType")] });
+    } else if (c.name === "hp:pageNum" && !ctx.pageNum && /^(OUTSIDE_|INSIDE_)?(TOP|BOTTOM)/.test(at(c, "pos") || "")) {
+      ctx.pageNum = { pos: at(c, "pos"), side: at(c, "sideChar") || "" };
+      ctx.pageFmt ||= at(c, "formatType");
+    }
+  }
+  return out;
+}
+
 function readParas(list, ctx) {
   const out = [];
   for (const p of kids(list, "hp:p")) {
@@ -152,7 +175,7 @@ function readParas(list, ctx) {
     };
     let cur = { kind: "p", pp, mark, seg, runs: [], pageBreak: at(p, "pageBreak") === "1" };
     const flush = (force) => {
-      if (force || cur.runs.some((r) => r.text.trim())) out.push(cur);
+      if (force || cur.runs.some((r) => r.text.trim() || r.note || r.field)) out.push(cur);
       cur = { kind: "p", pp, mark, seg, runs: [], pageBreak: false };
     };
     let objects = 0;
@@ -165,6 +188,7 @@ function readParas(list, ctx) {
           if (marker && t.trim()) { cur.runs.push({ ...cp, text: marker + " " }); marker = ""; }
           if (t) cur.runs.push({ ...cp, text: t });
         }
+        else if (k.name === "hp:ctrl") cur.runs.push(...readCtrl(k, cp, ctx));
         else if (k.name === "hp:tbl") { flush(); out.push({ ...readTable(k, ctx), align: pp.align }); objects++; }
         else if (k.name === "hp:pic") { flush(); const img = readPic(k, ctx); if (img) out.push(img); objects++; }
         else if (SHAPES.has(k.name)) {
@@ -247,7 +271,7 @@ export function readHwpx(bytes) {
     if (id && href) items.set(id, href);
   }
   const ctx = {
-    head, counts: {}, outlineId: "1",
+    head, counts: {}, outlineId: "1", hf: [], pageNum: null, pageFmt: undefined,
     bin: (id) => {
       const href = items.get(id) || Object.keys(z).find((k) => k.startsWith("BinData/" + id + "."));
       const data = href && (z[href] || z["Contents/" + href]);
@@ -256,13 +280,18 @@ export function readHwpx(bytes) {
     },
   };
   const sections = Object.keys(z).filter((k) => /^Contents\/section\d+\.xml$/.test(k)).sort((a, b) => parseInt(a.slice(16)) - parseInt(b.slice(16)));
-  let page = null;
+  let page = null, first = {};
   const blocks = [];
   for (const s of sections) {
     const sec = kid(parseXml(part(s)), "hs:sec");
     const secPr = (function find(el) { return el.name === "hp:secPr" ? el : kids(el).map(find).find(Boolean); })(sec);
     if (at(secPr, "outlineShapeIDRef")) ctx.outlineId = at(secPr, "outlineShapeIDRef");
     if (!page) {
+      const vis = kid(secPr, "hp:visibility");
+      first = {
+        hideHeader: at(vis, "hideFirstHeader") === "1", hideFooter: at(vis, "hideFirstFooter") === "1",
+        hideNumber: at(vis, "hideFirstPageNum") === "1", number: n(kid(secPr, "hp:startNum"), "page"),
+      };
       const pagePr = (function find(el) { return el.name === "hp:pagePr" ? el : kids(el).map(find).find(Boolean); })(sec);
       const m = kid(pagePr, "hp:margin");
       if (pagePr) page = {
@@ -272,7 +301,7 @@ export function readHwpx(bytes) {
     }
     blocks.push(...readParas(sec, ctx));
   }
-  return { page: page || { w: 59528, h: 84188, top: 5668, bottom: 4252, left: 8504, right: 8504, header: 4252, footer: 4252, gutter: 0 }, blocks };
+  return { page: page || { w: 59528, h: 84188, top: 5668, bottom: 4252, left: 8504, right: 8504, header: 4252, footer: 4252, gutter: 0 }, blocks, first, hf: ctx.hf, pageNum: ctx.pageNum, pageFmt: ctx.pageFmt };
 }
 
 // ---------- model -> DOCX ----------
@@ -280,7 +309,11 @@ function markRun(m) {
   return m?.size ? { size: Math.round(m.size * 2), font: m.fontH || m.fontL ? { ascii: m.fontL || m.fontH, hAnsi: m.fontL || m.fontH, eastAsia: m.fontH || m.fontL } : undefined } : undefined;
 }
 
-function textRuns(r) {
+function textRuns(r, ctx) {
+  if (r.note) {
+    const Ref = r.note.end ? EndnoteReferenceRun : FootnoteReferenceRun;
+    return [new Ref({ children: children(r.note.blocks, { ...ctx, headings: [], hi: 0 }, ctx.bodyW) })];
+  }
   const base = {
     bold: r.bold || undefined, italics: r.italic || undefined, strike: r.strike || undefined,
     underline: r.underline ? {} : undefined, color: r.color || "000000",
@@ -289,6 +322,7 @@ function textRuns(r) {
     characterSpacing: r.spacing ? Math.round(((r.size || 10) * r.spacing) / 100 * 20) : undefined,
     font: r.fontH || r.fontL ? { ascii: r.fontL || r.fontH, hAnsi: r.fontL || r.fontH, eastAsia: r.fontH || r.fontL } : undefined,
   };
+  if (r.field) return [new TextRun({ ...base, children: [r.field] })];
   const out = [];
   r.text.split("\n").forEach((line, i) => {
     const children = [];
@@ -328,7 +362,7 @@ function paragraph(b, ctx) {
     heading: level ? HEADINGS[Math.min(6, level)] : undefined,
     pageBreakBefore: b.pageBreak || undefined,
     run: markRun(b.mark),
-    children: b.runs.flatMap(textRuns),
+    children: b.runs.flatMap((r) => textRuns(r, ctx)),
   });
 }
 
@@ -394,29 +428,69 @@ function children(blocks, ctx, maxW) {
   return out;
 }
 
+// Header and footer of the section. Hangul's "쪽 번호 매기기" becomes a line of its own.
+function stories(src, ctx) {
+  const { hf, first, pageNum } = src;
+  const of = (kind, page) => hf.find((x) => x.kind === kind && x.page === page);
+  const split = hf.some((x) => x.page !== "BOTH");
+  const numberLine = (kind) => {
+    if (!pageNum || pageNum.pos.includes("TOP") !== (kind === "header")) return [];
+    const align = /LEFT/.test(pageNum.pos) ? "LEFT" : /RIGHT|OUTSIDE/.test(pageNum.pos) ? "RIGHT" : /INSIDE/.test(pageNum.pos) ? "LEFT" : "CENTER";
+    const t = (text) => (pageNum.side ? [{ size: 10, text }] : []);
+    return [{ kind: "p", mark: {}, pp: { align, left: 0, right: 0, intent: 0 }, runs: [...t(pageNum.side + " "), { size: 10, text: "", field: PAGE_FIELD.PAGE }, ...t(" " + pageNum.side)] }];
+  };
+  const make = (kind, page, isFirst) => {
+    const hide = isFirst && (kind === "header" ? first.hideHeader : first.hideFooter);
+    const story = hide ? null : of(kind, page) || of(kind, "BOTH");
+    const blocks = [...(story?.blocks || []), ...(isFirst && first.hideNumber ? [] : numberLine(kind))];
+    if (!blocks.length) return undefined;
+    const body = children(blocks, { ...ctx, headings: [], hi: 0 }, ctx.bodyW);
+    if (body.at(-1) instanceof Table) body.push(spacer());
+    return new (kind === "header" ? Header : Footer)({ children: body });
+  };
+  const titlePage = first.hideHeader || first.hideFooter || first.hideNumber;
+  const set = (kind) => ({ default: make(kind, "ODD"), even: split ? make(kind, "EVEN") : undefined, first: titlePage ? make(kind, "ODD", true) : undefined });
+  return { headers: set("header"), footers: set("footer"), split, titlePage };
+}
+
 /**
  * @param {Uint8Array} hwpx
  * @param {{ title?: string, headings?: {text: string, level: number}[] }} [opts]
  *   headings: kordoc's heading blocks of the source, so the DOCX gets the same heading levels
+ * @returns {Promise<{ data: Uint8Array, warnings: string[] }>}
  */
 export async function hwpxToDocx(hwpx, opts = {}) {
-  const { page, blocks } = readHwpx(hwpx);
+  const src = readHwpx(hwpx);
+  const { page, blocks } = src;
   const ctx = { headings: (opts.headings || []).map((h) => ({ text: squash(h.text), level: h.level })), hi: 0 };
   const [w, h] = page.landscape ? [Math.max(page.w, page.h), Math.min(page.w, page.h)] : [page.w, page.h];
   const tw = (x) => Math.round(x * TW);
+  ctx.bodyW = tw(w - page.left - page.right);
+  const { headers, footers, split, titlePage } = stories(src, ctx);
+  // ponytail: one DOCX section, so a header that changes later in the document cannot follow
+  const warnings = src.hf.some((x, i) => src.hf.findIndex((y) => y.kind === x.kind && y.page === x.page) < i)
+    ? ["문서 중간에 바뀌는 머리말·꼬리말은 처음 것만 옮겼습니다."] : [];
+  // Hangul may set a footer at the top of its area; Word measures from the footer's last line
+  const foot = src.hf.find((x) => x.kind === "footer");
+  const footH = foot?.vAlign === "TOP" ? foot.blocks.at(-1)?.seg?.bottom : 0;
+  const footer = page.bottom + (footH ? Math.max(0, page.footer - footH) : 0);
   const doc = new Document({
     title: opts.title || undefined,
     creator: "docbridge",
+    evenAndOddHeaderAndFooters: split,
     styles: { default: { document: { run: { font: { ascii: "함초롬바탕", hAnsi: "함초롬바탕", eastAsia: "함초롬바탕" }, size: 20 } } } },
     sections: [{
+      headers, footers,
       properties: {
+        titlePage,
         page: {
+          pageNumbers: { start: src.first.number || undefined, formatType: NUM_FMT[src.pageFmt] },
           size: { width: tw(w), height: tw(h), orientation: page.landscape ? PageOrientation.LANDSCAPE : PageOrientation.PORTRAIT },
-          margin: { top: tw(page.top + page.header), bottom: tw(page.bottom + page.footer), left: tw(page.left), right: tw(page.right), header: tw(page.top), footer: tw(page.bottom), gutter: tw(page.gutter) },
+          margin: { top: tw(page.top + page.header), bottom: tw(page.bottom + page.footer), left: tw(page.left), right: tw(page.right), header: tw(page.top), footer: tw(footer), gutter: tw(page.gutter) },
         },
       },
-      children: ((body) => body.at(-1) instanceof Table ? [...body, spacer()] : body)(children(blocks, ctx, tw(w - page.left - page.right))),
+      children: ((body) => body.at(-1) instanceof Table ? [...body, spacer()] : body)(children(blocks, ctx, ctx.bodyW)),
     }],
   });
-  return new Uint8Array(await Packer.toArrayBuffer(doc));
+  return { data: new Uint8Array(await Packer.toArrayBuffer(doc)), warnings };
 }

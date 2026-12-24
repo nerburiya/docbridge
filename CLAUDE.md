@@ -29,7 +29,7 @@ SHOTS=1 npm test  # test-output/ 에 화면 캡처 저장
 - `src/app.js`: 화면. 파일 열기, 드래그 앤 드롭, 샘플 메뉴, 탭, 나란히 비교(동기 스크롤, 다음 차이), 내려받기.
 - `src/worker.js`: 모든 문서 처리. 메시지는 `{id, cmd:"open", name, bytes}`, `{id, cmd:"diff", a, b}`.
   - `open`: 원본을 `parse()`하고, 형식별로 변환한 뒤, **만든 파일을 다시 `parse()`해서** 그 블록으로 탭을 만든다. 미리보기가 실제 내보낼 파일 내용과 같도록 하려는 것이다. 이 원칙은 지킨다. 탭의 블록은 `layoutTables: "keep"`으로 읽는다. 기본값은 HWP/HWPX의 테두리 없는 틀 표만 문단으로 풀면서 같은 행의 칸들을 한 줄로 합쳐, DOCX와 비교할 때 가짜 차이가 생긴다. Markdown과 제목 찾기는 기본값으로 읽은 결과(`src`)를 쓴다.
-  - `diff`: `lines()`로 양쪽 블록을 글 줄 목록으로 펼친 뒤(표는 칸마다, 목록 부호는 떼고, 각 줄은 자기 최상위 블록 번호를 기억) kordoc `diffBlocks`로 비교하고, 줄 쌍을 블록 위치(index) 쌍으로 돌려준다. 목록과 중첩 표를 읽는 모양이 형식마다 달라서, 블록 단위로 비교하면 같은 내용도 어긋난다. 그래서 비교는 글 내용 기준이고 서식 차이는 세지 않는다.
+  - `diff`: `lines()`로 양쪽 블록을 글 줄 목록으로 펼친 뒤(표는 칸마다, 목록 부호는 떼고, 각 줄은 자기 최상위 블록 번호를 기억) kordoc `diffBlocks`로 비교하고, 줄 쌍을 블록 위치(index) 쌍으로 돌려준다. 목록과 중첩 표를 읽는 모양이 형식마다 달라서, 블록 단위로 비교하면 같은 내용도 어긋난다. 각주는 kordoc이 HWPX에서만 본문에 "1)"을 넣으므로 부호를 떼고 각주 글을 한 줄로 비교한다. 그래서 비교는 글 내용 기준이고 서식 차이는 세지 않는다.
 - `src/convert/hwpx-to-docx.js`: HWP/HWPX → DOCX 서식 보존 변환. HWPX의 header.xml과 section*.xml을 직접 읽는다(HWP는 kordoc `convertToHwpx`로 먼저 HWPX로 바꾼다). 범위는 "알려진 한계" 3.
 - `src/convert/docx-writer.js`: kordoc IRBlock[] → DOCX. 서식 보존 변환이 실패하거나 HWP 3.x처럼 서식 있는 HWPX를 얻지 못할 때 쓰는 예비 경로다. 제목, 문단 서식(굵게·기울임·밑줄·취소선), 목록, 병합 셀과 셀 안의 표, 그림을 옮긴다. 쪽 설정은 한글 기본값에 가까운 A4다.
 - `src/convert/docx-to-hwpx.js`: DOCX → HWPX 서식 보존 변환. DOCX XML을 직접 읽고(작은 XML 읽기 함수 포함, 작업 스레드에는 DOMParser가 없다) HWPX 본문과 글자·문단 모양을 쓴다. 범위는 "알려진 한계" 2.
@@ -54,14 +54,15 @@ kordoc(4.25.97, 버전 고정)은 Node 전용으로 배포된다. `build.mjs`가
 ## 알려진 한계
 
 1. **DOCX 부분 서식**: kordoc DOCX 읽기는 문단 안에 굵은 글자가 하나라도 있으면 문단 전체에 `style.bold`를 붙인다(`collectInline`). 작업 스레드가 DOCX를 읽을 때마다(원본과 다시 읽은 DOCX 탭) `applyDocxRuns()`로 런 서식을 다시 붙인다. 서식이 문단 전체에 같으면 `style`, 섞여 있으면 `spans`에 넣어 kordoc HWPX 읽기와 모양을 맞춘다(그래야 비교가 맞는다). 블록은 글자로 짝지으므로 kordoc 글과 런 글이 정확히 같을 때만 바꾼다. 표 칸 안의 글은 아직 손대지 않는다.
-2. **DOCX → HWPX 서식 보존의 범위**: `src/convert/docx-to-hwpx.js`가 DOCX XML(document, styles, numbering, theme)을 직접 읽어 HWPX 본문을 쓴다. 런 서식(굵게·기울임·밑줄·취소선·크기·글꼴·색), 문단 정렬·들여쓰기·간격·줄 간격, 쪽 나눔, 제목 수준, 표 열 너비·행 높이·병합·세로 정렬·중첩 표, 쪽 크기·방향·여백, 그림을 옮긴다. 글상자·차트는 아직 옮기지 않고 경고만 띄운다. 셀 음영, 실선 외 테두리, 머리말·꼬리말, 각주도 아직이다. 목록 번호는 "1. ", "• " 같은 글자로 들어간다. Word 줄 간격 1배(240)는 한글 160%로 비례 환산한다(실측 보정 필요). 패키지 뼈대(header.xml 기본 글꼴·테두리, secPr)는 `markdownToHwpx`로 만든 것을 쓰고, 실패하면 작업 스레드가 Markdown 경유로 대신 만든다. 알아 둘 점(한글에서 연 결과로 확인):
+2. **DOCX → HWPX 서식 보존의 범위**: `src/convert/docx-to-hwpx.js`가 DOCX XML(document, styles, numbering, theme)을 직접 읽어 HWPX 본문을 쓴다. 런 서식(굵게·기울임·밑줄·취소선·크기·글꼴·색), 문단 정렬·들여쓰기·간격·줄 간격, 쪽 나눔, 제목 수준, 표 열 너비·행 높이·병합·세로 정렬·중첩 표, 쪽 크기·방향·여백, 그림, 머리말·꼬리말(양쪽/홀수/짝수, 쪽 번호), 각주·미주를 옮긴다. 글상자·차트는 아직 옮기지 않고 경고만 띄운다. 셀 음영, 실선 외 테두리도 아직이다. 목록 번호는 "1. ", "• " 같은 글자로 들어간다. Word 줄 간격 1배(240)는 한글 160%로 비례 환산한다(실측 보정 필요). 패키지 뼈대(header.xml 기본 글꼴·테두리, secPr)는 `markdownToHwpx`로 만든 것을 쓰고, 실패하면 작업 스레드가 Markdown 경유로 대신 만든다. 알아 둘 점(한글에서 연 결과로 확인):
    - 그림은 `w:drawing`과 옛 `w:pict`/`w:object`(VML)를 읽어 BinData와 `hp:pic`으로 쓴다. 글 사이 그림, 자르기(`imgClip`), 떠 있는 그림(배치·기준·정렬)을 옮긴다. 회전은 빼고 경고한다. 묶은 그림은 크기만 맞춰 나란히 놓는다. 묶음·VML·회전·글 앞/뒤 배치는 샘플이 없어 시험하지 않았다.
    - 한글은 떠 있는 그림의 세로 위치를 그림이 달린 줄부터, Word는 문단 맨 위부터 잰다. 그래서 문단 기준 그림은 문단 맨 앞 런으로 옮긴다.
    - 한글 본문은 위 여백 + 머리말 여백에서 시작한다. HWPX `top`은 Word `header`, HWPX `header`는 Word `top - header`다(아래쪽도 같다).
    - 표 행 높이가 안에 든 그림보다 작게 적혀 있으면 한글이 표를 다음 쪽으로 넘긴다. 그래서 그림 높이를 행 높이에 넣는다.
+   - 머리말·꼬리말: 구역마다 다르면 마지막 구역 것만, 첫 쪽 전용은 한글에 없어 빼고 각각 경고한다. 첫 쪽만 비운 것은 `hideFirstHeader`/`hideFirstFooter`로 옮긴다. `PAGE`·`NUMPAGES` 필드는 `hp:autoNum`이 된다. 탭 위치는 옮기지 않으므로 탭으로 좌우를 나눈 머리말은 어긋날 수 있다.
    - 한글에서 제목(개요 문단)이 약 8pt 오른쪽에서 시작한다. 원인은 아직 보지 않았다.
    - kordoc DOCX 읽기는 표 안 그림을 문서 끝에 둔다. 그래서 `images.docx` 비교에 왼쪽만 1, 오른쪽만 1이 나온다(파일에는 칸 안에 제대로 들어 있다).
-3. **HWP/HWPX → DOCX 서식 보존의 범위**: 런 서식(굵게·기울임·밑줄·취소선·크기·글꼴·색·장평·자간), 문단 정렬·들여쓰기·간격·줄 간격, 쪽 나눔, 표(열 너비·행 높이·병합·세로 정렬·테두리·음영·칸 여백·중첩 표·표 정렬), 글상자 안 내용(본문으로), 그림, 쪽 크기·방향·여백을 옮긴다. 한글 자동 번호·개요 번호·글머리표는 kordoc HWPX 읽기와 같은 방식으로 세어 글 앞에 "1. ", "가) ", "● " 같은 글자로 넣는다(Word 목록이 아니다. Wingdings 사용자 영역 글머리 부호는 비슷한 유니코드 부호로 바꾼다). 머리말·꼬리말, 각주, 수식, 다단은 아직이다. 제목 수준은 kordoc이 원본에서 찾은 제목을 글로 짝지어 맞춘다(HWPX에는 개요 문단만 표시된다). 알아 둘 점:
+3. **HWP/HWPX → DOCX 서식 보존의 범위**: 런 서식(굵게·기울임·밑줄·취소선·크기·글꼴·색·장평·자간), 문단 정렬·들여쓰기·간격·줄 간격, 쪽 나눔, 표(열 너비·행 높이·병합·세로 정렬·테두리·음영·칸 여백·중첩 표·표 정렬), 글상자 안 내용(본문으로), 그림, 머리말·꼬리말(양쪽/홀수/짝수, 첫 쪽 숨김), 쪽 번호 매기기, 각주·미주, 쪽 크기·방향·여백을 옮긴다. 한글 자동 번호·개요 번호·글머리표는 kordoc HWPX 읽기와 같은 방식으로 세어 글 앞에 "1. ", "가) ", "● " 같은 글자로 넣는다(Word 목록이 아니다. Wingdings 사용자 영역 글머리 부호는 비슷한 유니코드 부호로 바꾼다). 수식, 다단은 아직이다. 구역을 하나로 합치므로 문서 중간에 바뀌는 머리말은 처음 것만 옮기고 경고한다. 각주 부호는 Word가 붙여서 "1)"이 아니라 "1"로, 미주는 "i"로 보인다. 제목 수준은 kordoc이 원본에서 찾은 제목을 글로 짝지어 맞춘다(HWPX에는 개요 문단만 표시된다). 알아 둘 점:
    - HWPX `hp:switch`의 `hp:case`(2016 HwpUnitChar)가 실제 HWPUNIT이고 `hp:default`는 두 배 값이다. 문단 여백·줄 간격은 case를 읽는다.
    - 줄 간격은 한글이 저장한 줄 배치(`hp:lineseg`의 vertsize+spacing)로 고정 간격을 쓴다. 한글은 칸의 마지막 줄 뒤 간격을 빼므로, 칸 끝의 한 줄 문단은 줄 높이만 쓴다. 한 줄 문단으로만 된 칸이 한글 배치로 저장된 높이에 들어가면 행 높이를 고정(exact)으로 쓴다. 여러 줄·표·그림이 든 행은 "최소" 높이다(글이 잘리지 않게).
    - 한글 전용 글꼴(한양견고딕 등)은 Office에 있는 HY 글꼴 이름으로 바꾼다.
@@ -74,8 +75,8 @@ kordoc(4.25.97, 버전 고정)은 Node 전용으로 배포된다. `build.mjs`가
 
 ## 다음 단계 (우선순위 순)
 
-1. **HWP/HWPX → DOCX 남은 것**: 쪽 넘침 줄이기(여러 줄 칸의 마지막 줄 간격), 머리말·꼬리말, 각주.
-2. **DOCX → HWPX 남은 서식**: 글상자, 셀 음영·테두리, 머리말·꼬리말. 한계 2 참고.
+1. **HWP/HWPX → DOCX 남은 것**: 쪽 넘침 줄이기(여러 줄 칸의 마지막 줄 간격), 구역별 쪽 설정·머리말.
+2. **DOCX → HWPX 남은 서식**: 글상자, 셀 음영·테두리, 탭 위치. 한계 2 참고.
 3. **정밀 미리보기 탭**: HWP/HWPX는 rhwp(`@rhwp/core`, Rust+WASM, Canvas/SVG 렌더), DOCX는 docx-preview로 실제 쪽 모양을 그린다. 무거우니 탭을 열 때 불러온다(lazy load).
 4. **HWP 바이너리 저장**: kordoc `hwpxToHwp`는 rhwp WASM(풀면 약 32MB)이 필요하다. lazy load로 붙인다.
 5. **비교 강화**: `BlockDiff.cellDiffs`로 표 안의 바뀐 칸을 표시하고, 정밀 미리보기가 생기면 쪽 이미지를 겹쳐 차이를 보여 준다.
@@ -89,14 +90,13 @@ kordoc(4.25.97, 버전 고정)은 Node 전용으로 배포된다. `build.mjs`가
 1. **HWP/HWPX → DOCX 쪽 넘침**: licbyl 샘플이 한글 6쪽, Word 7쪽 + 끝 빈 쪽이다.
    - 남은 원인: 여러 줄 문단이 칸 끝에 있으면 Word가 마지막 줄 뒤 간격까지 더한다. 행마다 1~4pt씩 쌓인다. 여러 줄 칸까지 고정 높이로 바꿔 보았지만 효과가 거의 없어 되돌렸다. 테두리 두께, 중첩 표의 1pt 빈 문단, 칸 위아래 여백을 하나씩 의심해 볼 것.
    - 끝 빈 쪽: 문서가 쪽을 꽉 채운 표로 끝나면 Word가 꼭 두는 마지막 문단이 다음 쪽으로 간다. 마지막 표의 마지막 행 높이를 그만큼 줄이는 방법을 검토할 것.
-2. **HWP/HWPX → DOCX 머리말·꼬리말·각주**: section의 `hp:ctrl` 안 `hp:header`/`hp:footer`/`hp:footNote`의 subList를 `readParas()`로 읽어 docx `headers`/`footers`/`footnotes`로 넣는다. 지금은 `readParas()`가 `hp:ctrl`을 건너뛴다.
-3. **실제 문서 샘플 추가**: 가로 방향, 머리말, 묶은 그림이 있는 공개 문서를 `samples/`에 넣고 `samples/NOTICE.md`에 출처를 적는다.
+2. **실제 문서 샘플 추가**: 가로 방향, 여러 구역, 묶은 그림이 있는 공개 문서를 `samples/`에 넣고 `samples/NOTICE.md`에 출처를 적는다.
 
 **한글·Word 결과로 확인하는 방법** (Windows, 이 PC에는 한글과 Word가 모두 있다)
 - Word: PowerShell `New-Object -ComObject Word.Application` → `Documents.Open` → `ComputeStatistics(2)`(쪽 수) → `SaveAs(경로, 17)`(PDF).
 - 한글: `New-Object -ComObject HWPFrame.HwpObject` → `Open(경로, "HWPX", "forceopen:true")` → `PageCount` → `SaveAs(경로, "PDF", "")`. 처음 열 때 보안 확인 창이 뜰 수 있어 사용자가 "허용"을 눌러야 한다.
 - 두 PDF는 PyMuPDF(anaconda에 있음)로 줄 위치를 뽑아 비교한다(`page.get_text("dict")`의 line bbox).
-- 시험용 HWPX 만들기: 같은 한글 COM 개체로 `HAction.Execute("InsertText", …)`, `Run("BreakPara")`, `Run("PutOutlineNumber"|"PutParaNumber"|"PutBullet")`(켜고 끄기) 뒤 `SaveAs(경로, "HWPX", "")`. 새 문서만 다루면 보안 확인 창이 뜨지 않는다. `samples/numbering.hwpx`를 이렇게 만들었다.
+- 시험용 HWPX 만들기: 같은 한글 COM 개체로 `HAction.Execute("InsertText", …)`, `Run("BreakPara")`, `Run("PutOutlineNumber"|"PutParaNumber"|"PutBullet")`(켜고 끄기) 뒤 `SaveAs(경로, "HWPX", "")`. 새 문서만 다루면 보안 확인 창이 뜨지 않는다. `samples/numbering.hwpx`를 이렇게 만들었다. 머리말/꼬리말은 `HHeaderFooter.HSet`의 `HeaderFooterCtrlType`(0/1), 각주는 `Run("InsertFootnote")`다. 한글은 content.hpf의 creator·lastsaveby에 Windows 사용자 이름을 넣으니 샘플로 올리기 전에 지운다.
 - 브라우저 없이 빠르게 보기: kordoc과 `src/convert/*.js`는 Node에서 바로 불러진다. 원본 `parse()` → `hwpxToDocx()` → 다시 `parse()` 한 뒤 worker.js의 `lines()`를 베껴 `diffBlocks`로 비교하면, 달라진 줄의 글을 직접 볼 수 있다(스크립트는 저장소 밖 임시 폴더에 둔다).
 
 ## 작업 규칙

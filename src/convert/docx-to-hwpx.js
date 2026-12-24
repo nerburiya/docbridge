@@ -9,9 +9,9 @@
 // paragraph alignment, indents, spacing, line spacing, page breaks, headings,
 // lists (marker as text), tables (column widths, row heights, merges, vertical
 // alignment, nested tables), pictures (inline and floating, size, crop) and page
-// size/orientation/margins.
+// size/orientation/margins, headers/footers with page numbers, footnotes and endnotes.
 // Not yet: text boxes and charts (counted, reported as a warning), cell shading,
-// borders other than a single solid line, headers/footers, footnotes.
+// borders other than a single solid line, a separate first-page header.
 
 import { unzipSync, zipSync, strFromU8, strToU8 } from "fflate";
 import { markdownToHwpx } from "kordoc";
@@ -271,6 +271,8 @@ function readAnchor(a) {
 
 const DRAWN = new Set(["w:drawing", "w:pict", "w:object", "mc:AlternateContent"]);
 
+const pageField = (instr) => ({ PAGE: "PAGE", NUMPAGES: "TOTAL_PAGE" })[/^\s*(\w+)/.exec(instr || "")?.[1].toUpperCase()];
+
 function collectRuns(el, ctx, baseR, out, para) {
   for (const k of kids(el)) {
     switch (k.name) {
@@ -280,17 +282,35 @@ function collectRuns(el, ctx, baseR, out, para) {
         const props = { ...baseR, ...rs, ...direct };
         delete props.rStyle;
         for (const c of kids(k)) {
-          if (c.name === "w:t") push(out, props, c.kids.filter((x) => typeof x === "string").join(""));
+          const fld = para.fields.at(-1);
+          if (c.name === "w:fldChar") {
+            const type = c.attrs["w:fldCharType"];
+            if (type === "begin") para.fields.push({ instr: "" });
+            else if (fld && !fld.kind && (fld.kind = pageField(fld.instr))) out.push({ props, text: "", field: fld.kind });
+            if (type === "end") para.fields.pop();
+          } else if (c.name === "w:instrText") { if (fld) fld.instr += c.kids.join(""); }
+          else if (para.fields.some((f) => f.kind)) continue; // the number Word last showed
+          else if (c.name === "w:footnoteReference" || c.name === "w:endnoteReference") {
+            const note = readNote(c, ctx);
+            if (note) out.push({ props, text: "", note });
+          } else if (c.name === "w:footnoteRef" || c.name === "w:endnoteRef") out.push({ props, text: "", noteMark: ctx.note });
+          else if (c.name === "w:t") push(out, props, c.kids.filter((x) => typeof x === "string").join(""));
           else if (c.name === "w:tab" || c.name === "w:ptab") push(out, props, "\t");
           else if (c.name === "w:br" || c.name === "w:cr") {
-            if (c.attrs["w:type"] === "page") para[out.some((r) => r.text || r.img) ? "breakAfter" : "pageBreak"] = true;
+            if (c.attrs["w:type"] === "page") para[out.length ? "breakAfter" : "pageBreak"] = true;
             else push(out, props, "\n");
           } else if (c.name === "w:noBreakHyphen") push(out, props, "-");
           else if (DRAWN.has(c.name)) for (const img of readPictures(c, ctx)) out.push({ props, text: "", img });
         }
         break;
       }
-      case "w:hyperlink": case "w:ins": case "w:smartTag": case "w:fldSimple": case "w:customXml": case "w:moveTo":
+      case "w:fldSimple": {
+        const field = pageField(k.attrs["w:instr"]);
+        if (field) out.push({ props: { ...baseR, ...runProps(kid(kid(k, "w:r"), "w:rPr"), ctx.theme) }, text: "", field });
+        else collectRuns(k, ctx, baseR, out, para);
+        break;
+      }
+      case "w:hyperlink": case "w:ins": case "w:smartTag": case "w:customXml": case "w:moveTo":
         collectRuns(k, ctx, baseR, out, para); break;
       case "w:sdt": collectRuns(kid(k, "w:sdtContent"), ctx, baseR, out, para); break;
       case "mc:AlternateContent":
@@ -303,8 +323,20 @@ const same = (a, b) => ["bold", "italic", "underline", "strike", "size", "fontH"
 function push(out, props, text) {
   if (!text) return;
   const last = out[out.length - 1];
-  if (last && !last.img && same(last.props, props)) last.text += text;
+  if (last?.text && same(last.props, props)) last.text += text;
   else out.push({ props, text });
+}
+
+function readNote(ref, ctx) {
+  const end = ref.name === "w:endnoteReference", kind = end ? "endnote" : "footnote";
+  const el = ctx.notes[kind].get(ref.attrs["w:id"]);
+  if (!el) return null;
+  const note = { end, number: ++ctx.noteCount[kind] };
+  const outer = [ctx.note, ctx.rels];
+  ctx.note = note; ctx.rels = ctx.relsOf(`${kind}s.xml`);
+  note.blocks = readBody(el, ctx);
+  [ctx.note, ctx.rels] = outer;
+  return note;
 }
 
 function readPara(p, ctx) {
@@ -318,7 +350,7 @@ function readPara(p, ctx) {
     if (marker) pp = { ...ctx.styles.defaults.p, ...st.p, ...marker.p, ...direct };
   }
   const baseR = { ...ctx.styles.defaults.r, ...st.r };
-  const para = { kind: "p", pp, runs: [], heading: headingLevel(st.names, pp.outline), pageBreak: !!pp.pageBreak };
+  const para = { kind: "p", pp, runs: [], heading: headingLevel(st.names, pp.outline), pageBreak: !!pp.pageBreak, fields: [] };
   collectRuns(p, ctx, baseR, para.runs, para);
   // Hangul measures a floating picture from the line it is anchored in, Word from the paragraph's top
   const atTop = (r) => r.img?.anchor?.v.rel === "PARA" && !r.img.anchor.byLine;
@@ -377,18 +409,67 @@ function readBody(el, ctx) {
   return out;
 }
 
+const filled = (blocks) => blocks.some((b) => (b.kind === "tbl" ? b.rows.some((r) => r.cells.some((c) => filled(c.blocks))) : b.runs.some((r) => r.text.trim() || r.img || r.field)));
+
+// Headers and footers. A section without its own keeps the previous section's.
+function readStories(body, ctx, part, evenOdd) {
+  const sects = find(body, "w:sectPr");
+  const refs = {}, warnings = [], hf = [], hide = {};
+  let changes = false;
+  const read = (kind, type) => {
+    const file = refs[kind + type], xml = file && part(file);
+    if (!xml) return [];
+    const outer = ctx.rels;
+    ctx.rels = ctx.relsOf(file.replace("word/", ""));
+    const blocks = readBody(kid(parseXml(xml), kind === "header" ? "w:hdr" : "w:ftr"), ctx);
+    ctx.rels = outer;
+    return filled(blocks) ? blocks : [];
+  };
+  for (const s of sects) for (const kind of ["header", "footer"]) for (const r of kids(s, `w:${kind}Reference`)) {
+    const key = kind + r.attrs["w:type"], file = ctx.rels.get(r.attrs["r:id"]);
+    const old = refs[key] && part(refs[key]), now = file && part(file);
+    if (old && now && r.attrs["w:type"] !== "first" && textIn(old) !== textIn(now)) changes = true;
+    refs[key] = file;
+  }
+  const titlePg = on(kid(sects[0], "w:titlePg"));
+  let firstLost = false;
+  for (const kind of ["header", "footer"]) {
+    const main = read(kind, "default"), even = evenOdd ? read(kind, "even") : [];
+    if (main.length) hf.push({ kind, page: evenOdd ? "ODD" : "BOTH", blocks: main });
+    if (even.length) hf.push({ kind, page: "EVEN", blocks: even });
+    if (titlePg) {
+      const first = read(kind, "first");
+      if (!first.length) hide[kind] = true;
+      else if (plainText(first) !== plainText(main)) firstLost = true;
+    }
+  }
+  if (changes) warnings.push("구역마다 다른 머리말·꼬리말은 마지막 구역 것만 옮겼습니다.");
+  if (firstLost) warnings.push("첫 쪽 전용 머리말·꼬리말은 한글에 같은 기능이 없어 옮기지 않았습니다.");
+  return { hf, hide, warnings };
+}
+const textIn = (xml) => find(parseXml(xml), "w:t").map((t) => t.kids.join("")).join("");
+
 export function readDocx(bytes) {
   const z = unzipSync(bytes);
   const part = (n) => (z[n] ? strFromU8(z[n]) : null);
   const theme = readTheme(part("word/theme/theme1.xml"));
   const ctx = {
     theme, styles: readStyles(part("word/styles.xml"), theme), numbering: readNumbering(part("word/numbering.xml")),
-    counters: {}, skipped: 0, rotated: 0, rels: new Map(), has: (n) => !!z[n],
+    counters: {}, skipped: 0, rotated: 0, has: (n) => !!z[n],
+    notes: {}, noteCount: { footnote: 0, endnote: 0 }, note: null,
+    relsOf: (name) => {
+      const rels = part(`word/_rels/${name}.rels`), map = new Map();
+      for (const r of kids(rels && kid(parseXml(rels), "Relationships"), "Relationship")) {
+        const t = r.attrs.Target || "";
+        if (r.attrs.TargetMode !== "External") map.set(r.attrs.Id, t[0] === "/" ? t.slice(1) : "word/" + t);
+      }
+      return map;
+    },
   };
-  const rels = part("word/_rels/document.xml.rels");
-  for (const r of kids(rels && kid(parseXml(rels), "Relationships"), "Relationship")) {
-    const t = r.attrs.Target || "";
-    if (r.attrs.TargetMode !== "External") ctx.rels.set(r.attrs.Id, t[0] === "/" ? t.slice(1) : "word/" + t);
+  ctx.rels = ctx.relsOf("document.xml");
+  for (const kind of ["footnote", "endnote"]) {
+    const xml = part(`word/${kind}s.xml`);
+    ctx.notes[kind] = new Map(kids(xml && kid(parseXml(xml), `w:${kind}s`), `w:${kind}`).map((e) => [e.attrs["w:id"], e]));
   }
   const body = kid(kid(parseXml(part("word/document.xml")), "w:document"), "w:body");
   if (!body) throw new Error("DOCX 본문(word/document.xml)을 찾을 수 없습니다");
@@ -399,7 +480,12 @@ export function readDocx(bytes) {
     top: num(mar, "w:top") ?? 1440, bottom: num(mar, "w:bottom") ?? 1440, left: num(mar, "w:left") ?? 1440, right: num(mar, "w:right") ?? 1440,
     header: num(mar, "w:header") ?? 720, footer: num(mar, "w:footer") ?? 720, gutter: num(mar, "w:gutter") ?? 0,
   };
-  return { page, blocks: readBody(body, ctx), skipped: ctx.skipped, rotated: ctx.rotated, file: (n) => z[n] };
+  const blocks = readBody(body, ctx);
+  const settings = part("word/settings.xml");
+  const evenOdd = !!on(kid(settings && kid(parseXml(settings), "w:settings"), "w:evenAndOddHeaders"));
+  const stories = readStories(body, ctx, part, evenOdd);
+  const start = num(kid(find(body, "w:sectPr")[0], "w:pgNumType"), "w:start");
+  return { page, blocks, ...stories, start, skipped: ctx.skipped, rotated: ctx.rotated, file: (n) => z[n] };
 }
 
 // ---------- HWPX writing ----------
@@ -521,10 +607,22 @@ class Pictures {
   }
 }
 
+const autoNum = (num, type, suffix = "") => `<hp:autoNum num="${num}" numType="${type}"><hp:autoNumFormat type="DIGIT" userChar="" prefixChar="" suffixChar="${suffix}" supscript="0"/></hp:autoNum>`;
+const subList = (body, more = 'vertAlign="TOP" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0"') =>
+  `<hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" ${more} hasTextRef="0" hasNumRef="0">${body}</hp:subList>`;
+
+function writeCtrl(r, head, w) {
+  if (r.field) return autoNum(1, r.field);
+  if (r.noteMark) return autoNum(r.noteMark.number, r.noteMark.end ? "ENDNOTE" : "FOOTNOTE", ")");
+  const { end, number, blocks } = r.note, tag = end ? "hp:endNote" : "hp:footNote";
+  return `<${tag} number="${number}" suffixChar="41" instId="${3000000 + number * 2 + (end ? 1 : 0)}">${subList(writeBlocks(blocks, head, w))}</${tag}>`;
+}
+
 function writeRuns(para, head, w) {
   const runs = para.runs.length ? para.runs : [{ props: para.empty.props, text: "" }];
   return runs.map((r) => {
     if (r.img) return `<hp:run charPrIDRef="${head.char(r.props)}">${head.pics.write(r.img, w)}<hp:t></hp:t></hp:run>`;
+    if (r.field || r.noteMark || r.note) return `<hp:run charPrIDRef="${head.char(r.props)}"><hp:ctrl>${writeCtrl(r, head, w)}</hp:ctrl><hp:t></hp:t></hp:run>`;
     const t = esc(r.text).replace(/\t/g, "<hp:tab/>").replace(/\n/g, "<hp:lineBreak/>");
     return `<hp:run charPrIDRef="${head.char(r.props)}"><hp:t>${t}</hp:t></hp:run>`;
   }).join("");
@@ -537,7 +635,7 @@ function writeBlocks(blocks, head, w, first = "") {
       const inner = w - (Math.max(b.pp.left || 0, 0) + Math.max(b.pp.right || 0, 0)) * HU;
       const runs = writeRuns(b, head, Math.max(inner, 1000));
       out += `<hp:p paraPrIDRef="${head.para(b.pp, b.heading)}" styleIDRef="0"${b.pageBreak ? ' pageBreak="1"' : ""}>`
-        + (first ? runs.replace(/^<hp:run charPrIDRef="(\d+)">/, `<hp:run charPrIDRef="$1">${first}`) : runs) + "</hp:p>";
+        + (first ? runs.replace(/^<hp:run charPrIDRef="\d+">/, (m) => m + first) : runs) + "</hp:p>";
     } else {
       out += `<hp:p paraPrIDRef="${head.para({}, 0)}" styleIDRef="0"${b.pageBreak ? ' pageBreak="1"' : ""}><hp:run charPrIDRef="${head.char({})}">${first}${writeTable(b, head, w)}</hp:run></hp:p>`;
     }
@@ -592,12 +690,21 @@ export async function docxToHwpx(bytes) {
   const [pw, ph] = p.landscape ? [Math.min(p.w, p.h), Math.max(p.w, p.h)] : [p.w, p.h];
   // Hangul's body starts at top + header: "top" is paper to header, "header" is header to body
   const top = Math.min(p.header, p.top), bottom = Math.min(p.footer, p.bottom);
-  const secPr = /<hp:secPr[\s\S]*?<\/hp:secPr>(?:<hp:ctrl>[\s\S]*?<\/hp:ctrl>)?/.exec(sec)[0]
+  let secPr = /<hp:secPr[\s\S]*?<\/hp:secPr>(?:<hp:ctrl>[\s\S]*?<\/hp:ctrl>)?/.exec(sec)[0]
     .replace(/<hp:pagePr [^>]*>/, `<hp:pagePr landscape="${p.landscape ? "NARROWLY" : "WIDELY"}" width="${pw * HU}" height="${ph * HU}" gutterType="LEFT_ONLY">`)
     .replace(/<hp:margin [^>]*\/>/, `<hp:margin header="${(p.top - top) * HU}" footer="${(p.bottom - bottom) * HU}" gutter="${p.gutter * HU}" left="${p.left * HU}" right="${p.right * HU}" top="${top * HU}" bottom="${bottom * HU}"/>`);
   const blocks = doc.blocks.length ? doc.blocks : [{ kind: "p", pp: {}, runs: [], empty: { props: {} } }];
   const bodyW = (p.w - p.left - p.right) * HU;
   head.pics = new Pictures((p.h - p.top - p.bottom) * HU);
+  const flag = (s, name) => s.replace(new RegExp(`${name}="0"`), `${name}="1"`);
+  if (doc.hide.header) secPr = flag(secPr, "hideFirstHeader");
+  if (doc.hide.footer) secPr = flag(secPr, "hideFirstFooter");
+  if (doc.start) secPr = secPr.replace(/(<hp:startNum [^>]*?page=")\d+/, (_, a) => a + doc.start);
+  doc.hf.forEach(({ kind, page, blocks: story }, i) => {
+    const area = (kind === "header" ? p.top - top : p.bottom - bottom) * HU;
+    const box = `vertAlign="${kind === "header" ? "TOP" : "BOTTOM"}" linkListIDRef="0" linkListNextIDRef="0" textWidth="${bodyW}" textHeight="${area}"`;
+    secPr += `<hp:ctrl><hp:${kind} id="${i + 1}" applyPageType="${page}">${subList(writeBlocks(story, head, bodyW), box)}</hp:${kind}></hp:ctrl>`;
+  });
   const body = writeBlocks(blocks, head, bodyW, secPr);
   const section = sec.replace(/(<hs:sec[^>]*>)[\s\S]*(<\/hs:sec>)/, (_, a, b) => `${a}${body}${b}`);
 
@@ -612,7 +719,7 @@ export async function docxToHwpx(bytes) {
   if (z["Preview/PrvText.txt"]) z["Preview/PrvText.txt"] = strToU8(plainText(doc.blocks).slice(0, 1024));
   const files = {};
   for (const [name, data] of Object.entries(z)) if (!name.endsWith("/")) files[name] = name === "mimetype" ? [data, { level: 0 }] : data;
-  const warnings = [];
+  const warnings = [...doc.warnings];
   if (doc.skipped) warnings.push(`글상자·차트 등 ${doc.skipped}개는 아직 HWPX로 옮기지 않습니다.`);
   if (doc.rotated) warnings.push(`그림 ${doc.rotated}개의 회전은 옮기지 않았습니다.`);
   return { data: zipSync(files), warnings };
