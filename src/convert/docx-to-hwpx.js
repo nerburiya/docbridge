@@ -86,6 +86,7 @@ function paraProps(pPr) {
     numId: val(kid(np, "w:numId")),
     ilvl: num(kid(np, "w:ilvl"), "w:val"),
     pageBreak: on(kid(pPr, "w:pageBreakBefore")),
+    contextual: on(kid(pPr, "w:contextualSpacing")),
   });
 }
 
@@ -132,13 +133,15 @@ function readShade(el) {
   const mix = (i) => Math.round(parseInt(ink.slice(i, i + 2), 16) * pct + parseInt(paper.slice(i, i + 2), 16) * (1 - pct));
   return "#" + [0, 2, 4].map((i) => mix(i).toString(16).padStart(2, "0")).join("").toUpperCase();
 }
+// Cell padding in twips
+const readMargins = (el) => def(Object.fromEntries([["top"], ["left", "w:start"], ["bottom"], ["right", "w:end"]].map(([side, alt]) => [side, num(kid(el, "w:" + side) || (alt && kid(el, alt)), "w:w")])));
 function tableStyle(s, theme) {
   const tblPr = kid(s, "w:tblPr"), part = (el) => def({
     p: paraProps(kid(el, "w:pPr")), r: runProps(kid(el, "w:rPr"), theme),
     borders: readBorders(kid(kid(el, "w:tcPr"), "w:tcBorders")), shade: readShade(kid(el, "w:tcPr")),
   });
   return {
-    borders: readBorders(kid(tblPr, "w:tblBorders")), whole: part(s),
+    borders: readBorders(kid(tblPr, "w:tblBorders")), margins: readMargins(kid(tblPr, "w:tblCellMar")), whole: part(s),
     cond: Object.fromEntries(kids(s, "w:tblStylePr").map((c) => [c.attrs["w:type"], part(c)])),
     rowBand: num(kid(tblPr, "w:tblStyleRowBandSize"), "w:val"), colBand: num(kid(tblPr, "w:tblStyleColBandSize"), "w:val"),
   };
@@ -146,11 +149,11 @@ function tableStyle(s, theme) {
 const mergePart = (a = {}, b = {}) => ({ p: { ...a.p, ...b.p }, r: { ...a.r, ...b.r }, borders: { ...a.borders, ...b.borders }, shade: b.shade !== undefined ? b.shade : a.shade });
 function resolveTableStyle(styles, id, seen = new Set()) {
   const s = styles.get(id)?.table;
-  if (!s || seen.has(id)) return { borders: {}, whole: {}, cond: {}, rowBand: 1, colBand: 1 };
+  if (!s || seen.has(id)) return { borders: {}, margins: {}, whole: {}, cond: {}, rowBand: 1, colBand: 1 };
   seen.add(id);
   const base = resolveTableStyle(styles, styles.get(id).basedOn, seen), cond = { ...base.cond };
   for (const [k, v] of Object.entries(s.cond)) cond[k] = mergePart(cond[k], v);
-  return { borders: { ...base.borders, ...s.borders }, whole: mergePart(base.whole, s.whole), cond, rowBand: s.rowBand || base.rowBand, colBand: s.colBand || base.colBand };
+  return { borders: { ...base.borders, ...s.borders }, margins: { ...base.margins, ...s.margins }, whole: mergePart(base.whole, s.whole), cond, rowBand: s.rowBand || base.rowBand, colBand: s.colBand || base.colBand };
 }
 
 // Parts of the table style that apply to a cell, weakest first, each with the block of cells it covers
@@ -444,7 +447,8 @@ function readNote(ref, ctx) {
 
 function readPara(p, ctx) {
   const pPr = kid(p, "w:pPr");
-  const st = resolveStyle(ctx.styles.styles, val(kid(pPr, "w:pStyle")) || ctx.styles.defaultP);
+  const style = val(kid(pPr, "w:pStyle")) || ctx.styles.defaultP;
+  const st = resolveStyle(ctx.styles.styles, style);
   const direct = paraProps(pPr);
   const base = { ...ctx.styles.defaults.p, ...ctx.cell?.p, ...st.p }; // a table style sits below the paragraph style
   let pp = { ...base, ...direct };
@@ -454,8 +458,10 @@ function readPara(p, ctx) {
     if (marker) pp = { ...base, ...marker.p, ...direct };
   }
   const baseR = { ...ctx.styles.defaults.r, ...ctx.cell?.r, ...st.r };
-  const para = { kind: "p", pp, runs: [], heading: headingLevel(st.names, pp.outline), pageBreak: !!pp.pageBreak, fields: [] };
+  const para = { kind: "p", style, pp, runs: [], heading: headingLevel(st.names, pp.outline), pageBreak: !!pp.pageBreak, fields: [] };
   collectRuns(p, ctx, baseR, para.runs, para);
+  // a paragraph with nothing but a page break stays on the page before it
+  if (para.pageBreak && !para.runs.length && !pp.pageBreak) { para.pageBreak = false; para.breakAfter = true; }
   // Hangul measures a floating picture from the line it is anchored in, Word from the paragraph's top
   const atTop = (r) => r.img?.anchor?.v.rel === "PARA" && !r.img.anchor.byLine;
   para.runs = [...para.runs.filter(atTop), ...para.runs.filter((r) => !atTop(r))];
@@ -470,12 +476,13 @@ function readTable(tbl, ctx) {
   const tblPr = kid(tbl, "w:tblPr"), look = kid(tblPr, "w:tblLook");
   const st = resolveTableStyle(ctx.styles.styles, val(kid(tblPr, "w:tblStyle")) || ctx.styles.defaultT);
   const direct = readBorders(kid(tblPr, "w:tblBorders"));
+  const margins = { top: 0, left: 0, bottom: 0, right: 0, ...st.margins, ...readMargins(kid(tblPr, "w:tblCellMar")) };
   const trs = kids(tbl, "w:tr"), nCols = grid.length || 1;
   const outer = ctx.cell;
   for (const [r, tr] of trs.entries()) {
     const trPr = kid(tr, "w:trPr");
     const rowDirect = { ...direct, ...readBorders(kid(kid(tr, "w:tblPrEx"), "w:tblBorders")) };
-    const row = { height: num(kid(trPr, "w:trHeight"), "w:val"), header: !!on(kid(trPr, "w:tblHeader")), cells: [] };
+    const row = { height: num(kid(trPr, "w:trHeight"), "w:val"), exact: kid(trPr, "w:trHeight")?.attrs["w:hRule"] === "exact", header: !!on(kid(trPr, "w:tblHeader")), cells: [] };
     let col = num(kid(trPr, "w:gridBefore"), "w:val") || 0;
     for (const tc of kids(tr, "w:tc")) {
       const tcPr = kid(tc, "w:tcPr");
@@ -496,6 +503,7 @@ function readTable(tbl, ctx) {
         col, colSpan: span, rowSpan: 1, width: num(kid(tcPr, "w:tcW"), "w:w"),
         merge: vm ? (val(vm) === "restart" ? "restart" : "cont") : null,
         vAlign: { center: "CENTER", bottom: "BOTTOM" }[val(kid(tcPr, "w:vAlign"))] || "TOP",
+        margins: { ...margins, ...readMargins(kid(tcPr, "w:tcMar")) },
         edges, fill: shade !== undefined ? shade : merged.shade,
         blocks: readBody(tc, ctx),
       });
@@ -529,6 +537,18 @@ function readBody(el, ctx) {
     else if (k.name === "w:sdt") out.push(...readBody(kid(k, "w:sdtContent"), ctx));
     else if (k.name === "w:customXml") out.push(...readBody(k, ctx));
     if (prev?.breakAfter && out[out.length - 1] !== prev) out[out.indexOf(prev) + 1].pageBreak = true;
+  }
+  // Between two paragraphs Word uses the larger of "after" and "before" (none of a paragraph's own
+  // between equal styles with contextualSpacing); Hangul adds the two up
+  for (let i = 1; i < out.length; i++) {
+    const a = out[i - 1], b = out[i];
+    // Hangul ignores the space before a paragraph right below a table: make it the table's outer margin
+    if (a.kind === "tbl" && b.kind === "p" && !b.pageBreak && b.pp.before) { a.gap = b.pp.before; b.pp.before = 0; }
+    if (a.kind !== "p" || b.kind !== "p" || a.spaced === b) continue;
+    a.spaced = b; // content controls run through here twice
+    if (a.style === b.style && a.pp.contextual) a.pp.after = 0;
+    if (a.style === b.style && b.pp.contextual) b.pp.before = 0;
+    if (!b.pageBreak) b.pp.before = Math.max(0, (b.pp.before || 0) - (a.pp.after || 0));
   }
   return out;
 }
@@ -622,6 +642,23 @@ const WIDTHS = [0.1, 0.12, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 1, 1.5, 2, 
 const LINE_TYPE = [[/^triple|^thinThickThin/, "SLIM_THICK_SLIM"], [/^thinThick/, "SLIM_THICK"], [/^thickThin/, "THICK_SLIM"], [/^doubleWave/, "DOUBLEWAVE"], [/^wave/, "WAVE"],
   [/^double/, "DOUBLE_SLIM"], [/^dotDotDash/, "DASH_DOT_DOT"], [/^dotDash|^dashDot/, "DASH_DOT"], [/^dotted/, "DOT"], [/^dash/, "DASH"]];
 
+// Height of a "single" line in Word per point of font size, measured in Word (10 and 20 pt)
+const LINE = [[/^(맑은 고딕|Malgun Gothic)$/i, 1.725], [/^함초롬/, 1.688], [/^(바탕|굴림|돋움|궁서|HY|한양|Batang|Gulim|Dotum|Gungsuh)/i, 1.3],
+  [/^(Calibri|Aptos|Verdana)/i, 1.218], [/^Cambria/i, 1.17], [/^(Arial|Times New Roman)/i, 1.143], [/^Segoe UI/i, 1.33], [/^(Georgia|Courier New)/i, 1.13], [/^Tahoma/i, 1.205]];
+const HAN = /[\u1100-\u11ff\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff]/;
+// ponytail: fonts not measured count as 1.5 for Korean text and 1.2 for the rest; a document grid (w:docGrid type="lines") is ignored
+function lineShape(b) {
+  const runs = b.runs.filter((r) => r.text);
+  let size = 0, line = 0;
+  for (const r of runs.length ? runs : [{ props: b.empty.props, text: "가" }]) {
+    const han = HAN.test(r.text), font = (han ? r.props.fontH || r.props.fontL : r.props.fontL || r.props.fontH) || "";
+    const s = r.props.size || 10;
+    size = Math.max(size, s);
+    line = Math.max(line, s * (LINE.find(([re]) => re.test(font))?.[1] ?? (han ? 1.5 : 1.2)));
+  }
+  return { size, factor: line / size };
+}
+
 class Header {
   constructor(xml) {
     this.xml = xml;
@@ -655,14 +692,13 @@ class Header {
     }
     return /id="(\d+)"/.exec(this.chars.get(key))[1];
   }
-  para(pp, heading) {
+  // factor: height of a single line over the font size, what Hangul's percentage counts
+  para(pp, heading, factor = 1.6) {
     const left = (pp.left || 0) * HU, right = (pp.right || 0) * HU, first = (pp.first || 0) * HU;
     // HWPX indents a hanging first line by moving the left edge; Word keeps the left edge
     const m = { intent: first, left: first < 0 ? left + first : left, right, prev: (pp.before || 0) * HU, next: (pp.after || 0) * HU };
-    // ponytail: Word "single" (240) is mapped to Hangul's default 160 %, linear in between;
-    // measure against Hangul renders if line heights look off.
-    let ls = { type: "PERCENT", value: 160 };
-    if (pp.line && (!pp.lineRule || pp.lineRule === "auto")) ls = { type: "PERCENT", value: Math.round((pp.line / 240) * 160) };
+    let ls = { type: "PERCENT", value: Math.round(factor * 100) };
+    if (pp.line && (!pp.lineRule || pp.lineRule === "auto")) ls.value = Math.round((pp.line / 240) * factor * 100);
     else if (pp.line && pp.lineRule === "exact") ls = { type: "FIXED", value: pp.line * HU };
     else if (pp.line && pp.lineRule === "atLeast") ls = { type: "AT_LEAST", value: pp.line * HU };
     const align = pp.align || "LEFT";
@@ -783,7 +819,7 @@ function writeBlocks(blocks, head, w, first = "") {
     if (b.kind === "p") {
       const inner = w - (Math.max(b.pp.left || 0, 0) + Math.max(b.pp.right || 0, 0)) * HU;
       const runs = writeRuns(b, head, Math.max(inner, 1000));
-      out += `<hp:p paraPrIDRef="${head.para(b.pp, b.heading)}" styleIDRef="0"${b.pageBreak ? ' pageBreak="1"' : ""}>`
+      out += `<hp:p paraPrIDRef="${head.para(b.pp, b.heading, lineShape(b).factor)}" styleIDRef="0"${b.pageBreak ? ' pageBreak="1"' : ""}>`
         + (first ? runs.replace(/^<hp:run charPrIDRef="\d+">/, (m) => m + first) : runs) + "</hp:p>";
     } else {
       out += `<hp:p paraPrIDRef="${head.para({}, 0)}" styleIDRef="0"${b.pageBreak ? ' pageBreak="1"' : ""}><hp:run charPrIDRef="${head.char({})}">${first}${writeTable(b, head, w)}</hp:run></hp:p>`;
@@ -803,24 +839,38 @@ function writeTable(t, head, maxW) {
   cols = cols.map(Math.round);
   const width = cols.reduce((a, b) => a + b, 0);
   const span = (c) => cols.slice(c.col, c.col + c.colSpan).reduce((a, b) => a + b, 0);
-  // Hangul lays the table out from the stored heights, so a row must already have room for its pictures
-  const picH = (c) => (c.rowSpan > 1 ? 0 : c.blocks.reduce((sum, b) => sum + (b.kind !== "p" ? 0
-    : Math.max(0, ...b.runs.map((r) => (r.img && !r.img.anchor ? r.img.h * Math.min(1, Math.max(span(c) - 282, 1000) / r.img.w) + 282 : 0)))), 0));
-  const rowH = t.rows.map((r) => Math.round(Math.max((r.height || 0) * HU, 1000, ...r.cells.map(picH))));
+  // Hangul leaves out what follows the text of a cell's last line (the rest of the line height and the
+  // space after the paragraph); Word keeps it, with the text in the middle of its line. Put it in the padding.
+  for (const row of t.rows) for (const c of row.cells) {
+    const m = Object.fromEntries(Object.entries(c.margins).map(([k, v]) => [k, v * HU]));
+    const last = c.blocks.at(-1);
+    if (last?.kind === "p" && !row.exact) {
+      const { size, factor } = lineShape(last), pp = last.pp, auto = !pp.lineRule || pp.lineRule === "auto";
+      const line = !pp.line || auto ? size * factor * 100 * ((pp.line || 240) / 240) : pp.lineRule === "exact" ? pp.line * HU : Math.max(size * factor * 100, pp.line * HU);
+      const rest = last.runs.some((r) => r.img && !r.img.anchor) ? 0 : Math.max(0, line - size * 100);
+      m.top += rest / 2; m.bottom += rest / 2 + (pp.after || 0) * HU;
+    }
+    c.pad = Object.fromEntries(Object.entries(m).map(([k, v]) => [k, Math.round(v)]));
+  }
+  const inner = (c) => Math.max(span(c) - c.pad.left - c.pad.right, 1000);
+  // Hangul lays the table out from the stored heights, so a row must already have room for its text and pictures
+  const need = (c) => (c.rowSpan > 1 ? 0 : c.pad.top + c.pad.bottom + c.blocks.reduce((sum, b) => sum + (b.kind !== "p" ? 0
+    : Math.max(lineShape(b).size * 100, ...b.runs.map((r) => (r.img && !r.img.anchor ? r.img.h * Math.min(1, inner(c) / r.img.w) : 0)))), 0));
+  const rowH = t.rows.map((r) => Math.round(r.exact && r.height ? r.height * HU : Math.max((r.height || 0) * HU, 1000, ...r.cells.map(need))));
   const height = rowH.reduce((a, b) => a + b, 0);
   const rows = t.rows.map((row, r) => "<hp:tr>" + row.cells.map((c) => {
     const cw = span(c);
-    const body = writeBlocks(c.blocks.length ? c.blocks : [{ kind: "p", pp: {}, runs: [], empty: { props: {} } }], head, Math.max(cw - 282, 1000));
-    return `<hp:tc name="" header="${row.header ? 1 : 0}" hasMargin="0" protect="0" editable="1" dirty="0" borderFillIDRef="${head.fill(c.edges, c.fill)}">`
+    const body = writeBlocks(c.blocks.length ? c.blocks : [{ kind: "p", pp: {}, runs: [], empty: { props: {} } }], head, inner(c));
+    return `<hp:tc name="" header="${row.header ? 1 : 0}" hasMargin="1" protect="0" editable="1" dirty="0" borderFillIDRef="${head.fill(c.edges, c.fill)}">`
       + `<hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="${c.vAlign}" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">${body}</hp:subList>`
       + `<hp:cellAddr colAddr="${c.col}" rowAddr="${r}"/><hp:cellSpan colSpan="${c.colSpan}" rowSpan="${c.rowSpan}"/>`
       + `<hp:cellSz width="${cw}" height="${rowH.slice(r, r + c.rowSpan).reduce((a, b) => a + b, 0)}"/>`
-      + '<hp:cellMargin left="141" right="141" top="141" bottom="141"/></hp:tc>';
+      + `<hp:cellMargin left="${c.pad.left}" right="${c.pad.right}" top="${c.pad.top}" bottom="${c.pad.bottom}"/></hp:tc>`;
   }).join("") + "</hp:tr>").join("");
   return `<hp:tbl id="${++tableId}" zOrder="0" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="CELL" repeatHeader="${t.rows[0]?.header ? 1 : 0}" rowCnt="${t.rows.length}" colCnt="${t.cols}" cellSpacing="0" borderFillIDRef="2" noShading="0">`
     + `<hp:sz width="${width}" widthRelTo="ABSOLUTE" height="${height}" heightRelTo="ABSOLUTE" protect="0"/>`
     + '<hp:pos treatAsChar="0" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="' + t.align + '" vertOffset="0" horzOffset="0"/>'
-    + '<hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:inMargin left="510" right="510" top="141" bottom="141"/>'
+    + '<hp:outMargin left="0" right="0" top="0" bottom="' + (t.gap || 0) * HU + '"/><hp:inMargin left="510" right="510" top="141" bottom="141"/>'
     + rows + "</hp:tbl>";
 }
 

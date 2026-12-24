@@ -163,6 +163,16 @@ for (const sample of samples) {
           const none = ["left", "right", "top", "bottom"].every((s) => has(plain, s, "NONE"));
           check(style && shade && lines && none, `download ${f}: table style (${style}), cell shading (${shade}), borders (${lines}), borderless table (${none})`);
         }
+        if (sample === "sample.docx") {
+          // the 24 pt before "3. 추진 일정" sits below the table; list items keep no space between them
+          const paras = new Map([...strFromU8(z["Contents/header.xml"]).matchAll(/<hh:paraPr id="(\d+)"[\s\S]*?<\/hh:paraPr>/g)].map((m) => [m[1], m[0]]));
+          const of = (text) => paras.get(/paraPrIDRef="(\d+)"/.exec(xml.split("<hp:p ").find((p) => p.includes(text)))[1]);
+          const next = (text) => +/<hc:next value="(\d+)"/.exec(of(text))[1];
+          const gap = /<hp:outMargin left="0" right="0" top="0" bottom="2400"\/>/.test(xml);
+          const list = next("지역 주민의") === 0 && next("공공 공간") > 0;
+          const lines = !/type="PERCENT" value="160"/.test(of("추진 배경"));
+          check(gap && list && lines, `download ${f}: space below table (${gap}), list spacing (${list}), line height by font (${lines})`);
+        }
         if (sample === "images.docx") {
           const pics = xml.match(/<hp:pic [\s\S]*?<\/hp:pic>/g) || [];
           const stored = pics.every((p) => { const id = /binaryItemIDRef="(\w+)"/.exec(p)[1]; return Object.keys(z).some((n) => n.startsWith(`BinData/${id}.`) && z[n].length); });
