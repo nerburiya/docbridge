@@ -9,9 +9,9 @@
 // paragraph alignment, indents, spacing, line spacing, page breaks, headings,
 // lists (marker as text), tables (column widths, row heights, merges, vertical
 // alignment, borders and shading from the table, its style and the cells, nested
-// tables), pictures (inline and floating, size, crop) and page
+// tables), paragraph borders and background, text boxes, pictures (inline and floating, size, crop) and page
 // size/orientation/margins, headers/footers with page numbers, footnotes and endnotes.
-// Not yet: text boxes and charts (counted, reported as a warning), a separate
+// Not yet: charts and shapes without text (counted, reported as a warning), a separate
 // first-page header.
 
 import { unzipSync, zipSync, strFromU8, strToU8 } from "fflate";
@@ -87,6 +87,8 @@ function paraProps(pPr) {
     ilvl: num(kid(np, "w:ilvl"), "w:val"),
     pageBreak: on(kid(pPr, "w:pageBreakBefore")),
     contextual: on(kid(pPr, "w:contextualSpacing")),
+    borders: kid(pPr, "w:pBdr") && readBorders(kid(pPr, "w:pBdr")),
+    shade: readShade(pPr),
   });
 }
 
@@ -105,7 +107,10 @@ function readTheme(xml) {
       } else scan(k);
     }
   };
-  scan(parseXml(xml));
+  const doc = parseXml(xml);
+  scan(doc);
+  t.colors = {};
+  for (const c of kids(find(doc, "a:clrScheme")[0])) t.colors[c.name.slice(2)] = kids(c)[0]?.attrs.lastClr || kids(c)[0]?.attrs.val;
   return t;
 }
 
@@ -118,7 +123,7 @@ function readBorders(el) {
     if (!b) continue;
     const type = val(b), color = b.attrs["w:color"];
     out[side] = !type || type === "nil" || type === "none" ? { type: null }
-      : { type, sz: num(b, "w:sz") || 4, color: /^[0-9a-f]{6}$/i.test(color || "") ? "#" + color.toUpperCase() : "#000000" };
+      : { type, sz: num(b, "w:sz") || 4, space: num(b, "w:space") || 0, color: /^[0-9a-f]{6}$/i.test(color || "") ? "#" + color.toUpperCase() : "#000000" };
   }
   return out;
 }
@@ -300,10 +305,55 @@ function headingLevel(names, outline) {
 }
 
 const HU_EMU = 127; // EMU per HWPUNIT (914400 / 7200)
-const find = (el, name, out = []) => { // all descendants with this name
-  for (const k of kids(el)) { if (k.name === name) out.push(k); find(k, name, out); }
+// all descendants with this name; the text of a text box is a story of its own and is left out
+function find(el, name, out = []) {
+  for (const k of kids(el)) { if (k.name === name) out.push(k); if (k.name !== "w:txbxContent") find(k, name, out); }
   return out;
-};
+}
+
+// "#RRGGBB" of the colour inside a DrawingML element (a:solidFill, a style reference)
+const SCHEME = { bg1: "lt1", tx1: "dk1", bg2: "lt2", tx2: "dk2" };
+const PRESET = { black: "000000", white: "FFFFFF", red: "FF0000", green: "008000", blue: "0000FF", yellow: "FFFF00", gray: "808080" };
+function drawColor(el, theme) {
+  const c = kids(el).find((k) => /Clr$/.test(k.name));
+  if (!c) return undefined;
+  const v = c.attrs.val;
+  const base = c.name === "a:srgbClr" ? v : c.name === "a:schemeClr" ? theme.colors?.[SCHEME[v] || v] : c.name === "a:prstClr" ? PRESET[v] : c.attrs.lastClr;
+  if (!/^[0-9a-f]{6}$/i.test(base || "")) return undefined;
+  let rgb = [0, 2, 4].map((i) => parseInt(base.slice(i, i + 2), 16));
+  for (const m of kids(c)) { // ponytail: worked out in RGB, Office uses HSL; close for the usual lighter/darker variants
+    const f = (num(m, "val") || 0) / 100000;
+    if (m.name === "a:lumMod" || m.name === "a:shade") rgb = rgb.map((x) => x * f);
+    else if (m.name === "a:lumOff") rgb = rgb.map((x) => x + 255 * f);
+    else if (m.name === "a:tint") rgb = rgb.map((x) => x * f + 255 * (1 - f));
+  }
+  return "#" + rgb.map((x) => Math.min(255, Math.round(x)).toString(16).padStart(2, "0")).join("").toUpperCase();
+}
+
+function boxBlocks(content, color, ctx) {
+  const outer = ctx.cell;
+  ctx.cell = { r: def({ color }) }; // the box's text does not take over the table's formatting
+  const blocks = readBody(content, ctx);
+  ctx.cell = outer;
+  return blocks;
+}
+
+// A shape with text: wps:wsp
+function readBox(wsp, ctx) {
+  const { theme } = ctx, spPr = kid(wsp, "wps:spPr"), style = kid(wsp, "wps:style"), ln = kid(spPr, "a:ln"), body = kid(wsp, "wps:bodyPr");
+  const ref = (name) => { const r = kid(style, name); return num(r, "idx") ? drawColor(r, theme) : undefined; };
+  const inset = (k, d) => (num(body, k) ?? d) / HU_EMU;
+  const dash = val(kid(ln, "a:prstDash"), "val") || "";
+  return {
+    blocks: boxBlocks(kid(kid(wsp, "wps:txbx"), "w:txbxContent"), drawColor(kid(style, "a:fontRef"), theme), ctx),
+    fill: kid(spPr, "a:noFill") ? undefined : drawColor(kid(spPr, "a:solidFill"), theme) || ref("a:fillRef"),
+    line: kid(ln, "a:noFill") ? undefined : drawColor(kid(ln, "a:solidFill"), theme) || ref("a:lnRef"),
+    lineW: (num(ln, "w") || 9525) / HU_EMU, dash: /dot/i.test(dash) && !/dash/i.test(dash) ? "DOT" : /dash/i.test(dash) ? "DASH" : "SOLID",
+    round: val(kid(spPr, "a:prstGeom"), "prst") === "roundRect",
+    vAlign: { ctr: "CENTER", b: "BOTTOM" }[body?.attrs.anchor] || "TOP",
+    inset: [inset("lIns", 91440), inset("rIns", 91440), inset("tIns", 45720), inset("bIns", 45720)],
+  };
+}
 const PIC_MIME = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", bmp: "image/bmp", tif: "image/tiff", tiff: "image/tiff", emf: "image/x-emf", wmf: "image/x-wmf" };
 
 // Pictures in a w:drawing / w:pict / w:object. Whatever has no usable picture
@@ -320,38 +370,55 @@ function readPictures(el, ctx) {
     else ctx.skipped++;
   };
   if (el.name !== "w:drawing") { // VML: legacy pictures and the preview of an OLE object
-    for (const shape of find(el, "v:shape")) {
-      const data = kid(shape, "v:imagedata");
-      if (!data) { ctx.skipped++; continue; }
+    for (const shape of ["v:shape", "v:rect", "v:roundrect"].flatMap((name) => find(el, name))) {
+      const data = kid(shape, "v:imagedata"), text = kid(kid(shape, "v:textbox"), "w:txbxContent");
+      if (!data && !text) { ctx.skipped++; continue; }
       const len = (k) => {
         const m = new RegExp(`(?:^|;)\\s*${k}:\\s*([\\d.]+)(pt|in|cm|mm|px)?`).exec(shape.attrs.style || "");
         return m ? m[1] * { pt: 100, in: 7200, cm: 7200 / 2.54, mm: 720 / 2.54, px: 75 }[m[2] || "px"] : 0;
       };
-      add(data.attrs["r:id"], len("width"), len("height"));
+      if (data) { add(data.attrs["r:id"], len("width"), len("height"), { anchor: vmlAnchor(shape) }); continue; }
+      if (!(len("width") > 0 && len("height") > 0)) { ctx.skipped++; continue; }
+      const color = (name, flag, d) => { const c = (shape.attrs[name] || d).split(" ")[0]; return /^(f|false)$/.test(shape.attrs[flag] || "") ? undefined : /^#[0-9a-f]{6}$/i.test(c) ? c.toUpperCase() : "#" + (PRESET[c] || d.slice(1)); };
+      out.push({
+        w: len("width"), h: len("height"), anchor: vmlAnchor(shape), blocks: boxBlocks(text, undefined, ctx),
+        fill: color("fillcolor", "filled", "#FFFFFF"), line: color("strokecolor", "stroked", "#000000"), lineW: (parseFloat(shape.attrs.strokeweight) || 0.75) * 100,
+        dash: "SOLID", round: shape.name === "v:roundrect", vAlign: { middle: "CENTER", bottom: "BOTTOM" }[/v-text-anchor:(\w+)/.exec(shape.attrs.style || "")?.[1]] || "TOP", inset: [720, 720, 360, 360],
+      });
     }
     return out;
   }
   const box = kid(el, "wp:inline") || kid(el, "wp:anchor");
-  const pics = find(box, "pic:pic");
-  if (!pics.length || find(box, "wps:txbx").length) ctx.skipped++;
+  const pics = find(box, "pic:pic"), shapes = find(box, "wps:wsp");
+  const boxes = shapes.filter((s) => kid(kid(s, "wps:txbx"), "w:txbxContent"));
+  ctx.skipped += shapes.length - boxes.length + (pics.length || shapes.length ? 0 : 1);
   const ext = kid(box, "wp:extent");
   const cx = num(ext, "cx") || 0, cy = num(ext, "cy") || 0;
   const group = kid(find(box, "wpg:wgp")[0], "wpg:grpSpPr");
   const chExt = find(group, "a:chExt")[0];
-  for (const pic of pics) {
+  const sizeOf = (xfrm) => {
     let w = cx, h = cy;
-    const xfrm = kid(kid(pic, "pic:spPr"), "a:xfrm");
     if (group) {
       // ponytail: grouped pictures keep their size but are set side by side; nested group scales ignored
       const e = kid(xfrm, "a:ext");
       w = (num(e, "cx") || 0) * (cx / (num(chExt, "cx") || cx)); h = (num(e, "cy") || 0) * (cy / (num(chExt, "cy") || cy));
     }
     if (num(xfrm, "rot")) ctx.rotated++;
+    return { w: w / HU_EMU, h: h / HU_EMU };
+  };
+  const anchor = box.name === "wp:anchor" && !group ? readAnchor(box) : undefined;
+  for (const s of boxes) {
+    const size = sizeOf(kid(kid(s, "wps:spPr"), "a:xfrm"));
+    if (size.w > 0 && size.h > 0) out.push({ ...size, anchor, ...readBox(s, ctx) });
+    else ctx.skipped++;
+  }
+  for (const pic of pics) {
+    const { w, h } = sizeOf(kid(kid(pic, "pic:spPr"), "a:xfrm"));
     const fill = kid(pic, "pic:blipFill"), src = kid(fill, "a:srcRect");
     const crop = ["l", "t", "r", "b"].map((k) => Math.max(0, (num(src, k) || 0) / 100000));
-    add(kid(fill, "a:blip")?.attrs["r:embed"], w / HU_EMU, h / HU_EMU, {
+    add(kid(fill, "a:blip")?.attrs["r:embed"], w, h, {
       crop: crop.some(Boolean) && crop[0] + crop[2] < 1 && crop[1] + crop[3] < 1 ? crop : undefined,
-      anchor: box.name === "wp:anchor" && !group ? readAnchor(box) : undefined,
+      anchor,
     });
   }
   return out;
@@ -359,6 +426,21 @@ function readPictures(el, ctx) {
 
 const H_REL = { page: "PAPER", margin: "PAGE", column: "COLUMN", character: "PARA" };
 const V_REL = { page: "PAPER", margin: "PAGE", paragraph: "PARA", line: "PARA" };
+function vmlAnchor(shape) {
+  const st = Object.fromEntries((shape.attrs.style || "").split(";").map((x) => x.split(":").map((y) => y.trim())));
+  if (st.position !== "absolute") return undefined;
+  const len = (v) => { const m = /^(-?[\d.]+)(pt|in|cm|mm|px)?/.exec(v || ""); return m ? Math.round(m[1] * { pt: 100, in: 7200, cm: 7200 / 2.54, mm: 720 / 2.54, px: 75 }[m[2] || "px"]) : 0; };
+  const type = kids(shape).find((k) => k.name === "w10:wrap")?.attrs.type;
+  const place = (rel, v, off) => ({ rel, align: up(v), off: up(v) ? 0 : len(off) });
+  const up = (v) => ({ left: "LEFT", center: "CENTER", right: "RIGHT", top: "TOP", bottom: "BOTTOM" })[v];
+  return {
+    wrap: type === "topAndBottom" ? "TOP_AND_BOTTOM" : type && type !== "none" ? "SQUARE" : +st["z-index"] < 0 ? "BEHIND_TEXT" : "IN_FRONT_OF_TEXT",
+    h: place({ margin: "PAGE", page: "PAPER", char: "PARA" }[st["mso-position-horizontal-relative"]] || "COLUMN", st["mso-position-horizontal"], st["margin-left"]),
+    v: place({ margin: "PAGE", page: "PAPER" }[st["mso-position-vertical-relative"]] || "PARA", st["mso-position-vertical"], st["margin-top"]),
+    dist: ["left", "right", "top", "bottom"].map((k) => len(st["mso-wrap-distance-" + k])),
+  };
+}
+
 function readAnchor(a) {
   const pos = (el, rel, aligns) => {
     const text = (k) => kid(el, k)?.kids.join("").trim();
@@ -546,9 +628,24 @@ function readBody(el, ctx) {
     if (a.kind === "tbl" && b.kind === "p" && !b.pageBreak && b.pp.before) { a.gap = b.pp.before; b.pp.before = 0; }
     if (a.kind !== "p" || b.kind !== "p" || a.spaced === b) continue;
     a.spaced = b; // content controls run through here twice
+    const box = (pp) => JSON.stringify([pp.borders, pp.shade, pp.left, pp.right]);
+    if ((a.pp.borders || a.pp.shade) && box(a.pp) === box(b.pp)) a.pp.joinNext = b.pp.joinPrev = true;
     if (a.style === b.style && a.pp.contextual) a.pp.after = 0;
     if (a.style === b.style && b.pp.contextual) b.pp.before = 0;
     if (!b.pageBreak) b.pp.before = Math.max(0, (b.pp.before || 0) - (a.pp.after || 0));
+    // Hangul draws a paragraph's border around the space before and after it too, and does not make room
+    // for the distance between border and text: leave the gap to the neighbour without a border
+    const boxed = (pp) => pp.shade || SIDES.some((k) => pp.borders?.[k]?.type);
+    const room = (pp, side) => (pp.borders?.[side]?.type ? pp.borders[side].space * 20 : 0);
+    const ba = boxed(a.pp) && !a.pp.joinNext, bb = boxed(b.pp) && !b.pp.joinPrev;
+    if ((ba || bb) && !b.pageBreak) {
+      const gap = (a.pp.after || 0) + (b.pp.before || 0) + (ba ? room(a.pp, "bottom") : 0) + (bb ? room(b.pp, "top") : 0);
+      a.pp.after = ba ? 0 : gap; b.pp.before = ba && !bb ? gap : 0;
+      if (ba && bb && gap) { // two different boxes: only an empty paragraph can keep them apart
+        const spacer = { kind: "p", pp: { line: gap, lineRule: "exact" }, runs: [], heading: 0, empty: { props: { size: 1 } }, spaced: b };
+        a.spaced = spacer; out.splice(i++, 0, spacer);
+      }
+    }
   }
   return out;
 }
@@ -659,6 +756,12 @@ function lineShape(b) {
   return { size, factor: line / size };
 }
 
+// Word centres text in its line, Hangul puts the whole gap below it: half of that gap, in HWPUNIT
+function halfLead(pp, { size, factor }) {
+  if (pp.line && pp.lineRule && pp.lineRule !== "auto") return Math.max(0, Math.round((pp.line * HU - size * 100) / 2));
+  return Math.max(0, Math.round(size * (factor * ((pp.line || 240) / 240) - 1) * 50));
+}
+
 class Header {
   constructor(xml) {
     this.xml = xml;
@@ -693,7 +796,8 @@ class Header {
     return /id="(\d+)"/.exec(this.chars.get(key))[1];
   }
   // factor: height of a single line over the font size, what Hangul's percentage counts
-  para(pp, heading, factor = 1.6) {
+  para(pp, heading, shape = { size: 10, factor: 1.6 }) {
+    const { factor } = shape;
     const left = (pp.left || 0) * HU, right = (pp.right || 0) * HU, first = (pp.first || 0) * HU;
     // HWPX indents a hanging first line by moving the left edge; Word keeps the left edge
     const m = { intent: first, left: first < 0 ? left + first : left, right, prev: (pp.before || 0) * HU, next: (pp.after || 0) * HU };
@@ -702,7 +806,12 @@ class Header {
     else if (pp.line && pp.lineRule === "exact") ls = { type: "FIXED", value: pp.line * HU };
     else if (pp.line && pp.lineRule === "atLeast") ls = { type: "AT_LEAST", value: pp.line * HU };
     const align = pp.align || "LEFT";
-    const key = [align, heading, m.intent, m.left, m.right, m.prev, m.next, ls.type, ls.value].join("|");
+    const edges = pp.borders || {}, boxed = pp.shade || ["top", "left", "bottom", "right"].some((k) => edges[k]?.type);
+    const fill = boxed ? this.fill(edges, pp.shade) : 1;
+    const lead = boxed ? halfLead(pp, shape) : 0;
+    const gap = (side) => Math.max(0, (edges[side]?.type ? edges[side].space * 100 : 0) + ({ top: lead, bottom: -lead }[side] || 0));
+    const joined = boxed && (pp.joinNext || pp.joinPrev) ? 1 : 0;
+    const key = [align, heading, fill, joined, gap("left"), gap("right"), gap("top"), gap("bottom"), m.intent, m.left, m.right, m.prev, m.next, ls.type, ls.value].join("|");
     if (!this.paras.has(key)) {
       const id = this.paraNext++;
       const hm = (t, v) => `<hc:${t} value="${Math.round(v)}" unit="HWPUNIT"/>`;
@@ -713,7 +822,8 @@ class Header {
         + '<hh:autoSpacing eAsianEng="0" eAsianNum="0"/>'
         + `<hh:margin>${hm("intent", m.intent)}${hm("left", m.left)}${hm("right", m.right)}${hm("prev", m.prev)}${hm("next", m.next)}</hh:margin>`
         + `<hh:lineSpacing type="${ls.type}" value="${Math.round(ls.value)}" unit="HWPUNIT"/>`
-        + '<hh:border borderFillIDRef="1" offsetLeft="0" offsetRight="0" offsetTop="0" offsetBottom="0" connect="0" ignoreMargin="0"/>'
+        // neighbours with the same border share one box, as in Word
+        + `<hh:border borderFillIDRef="${fill}" offsetLeft="${gap("left")}" offsetRight="${gap("right")}" offsetTop="${gap("top")}" offsetBottom="${gap("bottom")}" connect="${joined}" ignoreMargin="0"/>`
         + "</hh:paraPr>");
     }
     return /id="(\d+)"/.exec(this.paras.get(key))[1];
@@ -722,7 +832,7 @@ class Header {
   fill(edges, face) {
     const line = (side) => {
       const b = edges[side];
-      if (!b) return `<hh:${side}Border type="NONE" width="0.1 mm" color="#000000"/>`;
+      if (!b?.type) return `<hh:${side}Border type="NONE" width="0.1 mm" color="#000000"/>`;
       const type = LINE_TYPE.find(([re]) => re.test(b.type))?.[1] || "SOLID";
       // Word gives the thickness of one line in 1/8 pt, Hangul that of the whole border in fixed steps
       const mm = (b.sz / 8) * (25.4 / 72) * (/DOUBLE|THICK/.test(type) ? 3 : 1);
@@ -761,13 +871,13 @@ class Header {
 // Pictures used by the body: one BinData part per media file
 class Pictures {
   constructor(maxH) { this.maxH = maxH; this.items = new Map(); this.seq = 0; }
-  write(img, maxW) {
-    if (!this.items.has(img.file)) this.items.set(img.file, { id: `image${this.items.size + 1}`, ext: img.file.split(".").pop().toLowerCase() });
-    const { id } = this.items.get(img.file);
+  write(img, maxW, head) {
+    if (!img.blocks && !this.items.has(img.file)) this.items.set(img.file, { id: `image${this.items.size + 1}`, ext: img.file.split(".").pop().toLowerCase() });
+    const id = this.items.get(img.file)?.id;
     const a = img.anchor;
     // Floating pictures may sit in the margins; inline ones must fit the column or cell
     const fit = a ? 1 : Math.min(1, maxW / img.w, this.maxH / img.h);
-    const w = Math.max(1, Math.round(img.w * fit)), h = Math.max(1, Math.round(img.h * fit));
+    const w = Math.max(1, Math.round(img.w * fit)), h = Math.max(1, Math.round(img.blocks ? img.h : img.h * fit)); // a narrower box needs its height
     const [l, t, r, b] = img.crop || [0, 0, 0, 0];
     const fw = Math.round(w / (1 - l - r)), fh = Math.round(h / (1 - t - b)); // size of the uncropped picture
     const n = 2000000 + ++this.seq;
@@ -779,7 +889,21 @@ class Pictures {
     const pos = a
       ? `treatAsChar="0" affectLSpacing="0" flowWithText="${a.v.rel === "PARA" ? 1 : 0}" allowOverlap="1" holdAnchorAndSO="0" vertRelTo="${a.v.rel}" horzRelTo="${a.h.rel}" vertAlign="${a.v.align || "TOP"}" horzAlign="${a.h.align || "LEFT"}" vertOffset="${u32(a.v.off)}" horzOffset="${u32(a.h.off)}"`
       : 'treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="PARA" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"';
-    return `<hp:pic id="${n}" zOrder="${a ? this.seq : 0}" numberingType="PICTURE" textWrap="${a?.wrap || "TOP_AND_BOTTOM"}" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="${n}" reverse="0" xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core">`
+    const common = `id="${n}" zOrder="${a ? this.seq : 0}" numberingType="PICTURE" textWrap="${a?.wrap || "TOP_AND_BOTTOM"}" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="${n}" xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core"`;
+    const place = `<hp:sz width="${w}" widthRelTo="ABSOLUTE" height="${h}" heightRelTo="ABSOLUTE" protect="0"/><hp:pos ${pos}/><hp:outMargin left="${dl}" right="${dr}" top="${dt}" bottom="${db}"/>`;
+    if (img.blocks) {
+      const [il, ir, it, ib] = img.inset.map(Math.round), text = img.blocks[0];
+      const lead = text?.kind === "p" && img.vAlign === "TOP" ? halfLead(text.pp, lineShape(text)) : 0;
+      const inner = Math.max(w - il - ir, 1000);
+      return `<hp:rect ${common} ratio="${img.round ? 20 : 0}"><hp:offset x="0" y="0"/><hp:orgSz width="${w}" height="${h}"/><hp:curSz width="${w}" height="${h}"/><hp:flip horizontal="0" vertical="0"/>`
+        + `<hp:rotationInfo angle="0" centerX="${w >> 1}" centerY="${h >> 1}" rotateimage="1"/><hp:renderingInfo><hc:transMatrix ${I}/><hc:scaMatrix ${I}/><hc:rotMatrix ${I}/></hp:renderingInfo>`
+        + `<hp:lineShape color="${img.line || "#000000"}" width="${img.line ? Math.round(img.lineW) : 0}" style="${img.line ? img.dash : "NONE"}" endCap="FLAT" headStyle="NORMAL" tailStyle="NORMAL" headfill="1" tailfill="1" headSz="MEDIUM_MEDIUM" tailSz="MEDIUM_MEDIUM" outlineStyle="NORMAL" alpha="0"/>`
+        + (img.fill ? `<hc:fillBrush><hc:winBrush faceColor="${img.fill}" hatchColor="#000000" alpha="0"/></hc:fillBrush>` : "")
+        + '<hp:shadow type="NONE" color="#000000" offsetX="0" offsetY="0" alpha="0"/>'
+        + `<hp:drawText lastWidth="${w}" name="" editable="0">${subList(writeBlocks(img.blocks, head, inner), `vertAlign="${img.vAlign}" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0"`)}<hp:textMargin left="${il}" right="${ir}" top="${it + lead}" bottom="${ib}"/></hp:drawText>`
+        + `<hc:pt0 x="0" y="0"/><hc:pt1 x="${w}" y="0"/><hc:pt2 x="${w}" y="${h}"/><hc:pt3 x="0" y="${h}"/>${place}</hp:rect>`;
+    }
+    return `<hp:pic ${common} reverse="0">`
       + `<hp:offset x="0" y="0"/><hp:orgSz width="${w}" height="${h}"/><hp:curSz width="${w}" height="${h}"/><hp:flip horizontal="0" vertical="0"/>`
       + `<hp:rotationInfo angle="0" centerX="${w >> 1}" centerY="${h >> 1}" rotateimage="1"/>`
       + `<hp:renderingInfo><hc:transMatrix ${I}/><hc:scaMatrix ${I}/><hc:rotMatrix ${I}/></hp:renderingInfo>`
@@ -787,8 +911,7 @@ class Pictures {
       + `<hp:imgClip left="${Math.round(fw * l)}" right="${Math.round(fw * (1 - r))}" top="${Math.round(fh * t)}" bottom="${Math.round(fh * (1 - b))}"/>`
       + `<hp:inMargin left="0" right="0" top="0" bottom="0"/><hp:imgDim dimwidth="${fw}" dimheight="${fh}"/>`
       + `<hc:img binaryItemIDRef="${id}" bright="0" contrast="0" effect="REAL_PIC" alpha="0"/><hp:effects/>`
-      + `<hp:sz width="${w}" widthRelTo="ABSOLUTE" height="${h}" heightRelTo="ABSOLUTE" protect="0"/><hp:pos ${pos}/>`
-      + `<hp:outMargin left="${dl}" right="${dr}" top="${dt}" bottom="${db}"/></hp:pic>`;
+      + `${place}</hp:pic>`;
   }
 }
 
@@ -806,7 +929,7 @@ function writeCtrl(r, head, w) {
 function writeRuns(para, head, w) {
   const runs = para.runs.length ? para.runs : [{ props: para.empty.props, text: "" }];
   return runs.map((r) => {
-    if (r.img) return `<hp:run charPrIDRef="${head.char(r.props)}">${head.pics.write(r.img, w)}<hp:t></hp:t></hp:run>`;
+    if (r.img) return `<hp:run charPrIDRef="${head.char(r.props)}">${head.pics.write(r.img, w, head)}<hp:t></hp:t></hp:run>`;
     if (r.field || r.noteMark || r.note) return `<hp:run charPrIDRef="${head.char(r.props)}"><hp:ctrl>${writeCtrl(r, head, w)}</hp:ctrl><hp:t></hp:t></hp:run>`;
     const t = esc(r.text).replace(/\t/g, "<hp:tab/>").replace(/\n/g, "<hp:lineBreak/>");
     return `<hp:run charPrIDRef="${head.char(r.props)}"><hp:t>${t}</hp:t></hp:run>`;
@@ -819,7 +942,7 @@ function writeBlocks(blocks, head, w, first = "") {
     if (b.kind === "p") {
       const inner = w - (Math.max(b.pp.left || 0, 0) + Math.max(b.pp.right || 0, 0)) * HU;
       const runs = writeRuns(b, head, Math.max(inner, 1000));
-      out += `<hp:p paraPrIDRef="${head.para(b.pp, b.heading, lineShape(b).factor)}" styleIDRef="0"${b.pageBreak ? ' pageBreak="1"' : ""}>`
+      out += `<hp:p paraPrIDRef="${head.para(b.pp, b.heading, lineShape(b))}" styleIDRef="0"${b.pageBreak ? ' pageBreak="1"' : ""}>`
         + (first ? runs.replace(/^<hp:run charPrIDRef="\d+">/, (m) => m + first) : runs) + "</hp:p>";
     } else {
       out += `<hp:p paraPrIDRef="${head.para({}, 0)}" styleIDRef="0"${b.pageBreak ? ' pageBreak="1"' : ""}><hp:run charPrIDRef="${head.char({})}">${first}${writeTable(b, head, w)}</hp:run></hp:p>`;
@@ -919,7 +1042,7 @@ export async function docxToHwpx(bytes) {
   const files = {};
   for (const [name, data] of Object.entries(z)) if (!name.endsWith("/")) files[name] = name === "mimetype" ? [data, { level: 0 }] : data;
   const warnings = [...doc.warnings];
-  if (doc.skipped) warnings.push(`글상자·차트 등 ${doc.skipped}개는 아직 HWPX로 옮기지 않습니다.`);
+  if (doc.skipped) warnings.push(`차트·도형 등 ${doc.skipped}개는 아직 HWPX로 옮기지 않습니다.`);
   if (doc.rotated) warnings.push(`그림 ${doc.rotated}개의 회전은 옮기지 않았습니다.`);
   return { data: zipSync(files), warnings };
 }

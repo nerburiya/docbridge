@@ -88,7 +88,7 @@ for (const sample of samples) {
   const stats = await page.$eval("#stats", (s) => s.innerText.replace(/\s+/g, " "));
   check(true, `compare ${await page.$eval("#left", (s) => s.selectedOptions[0].text)} ↔ ${await page.$eval("#right", (s) => s.selectedOptions[0].text)}: ${stats}`);
   // HWP/HWPX conversions must not lose, split or join any line
-  if (!sample.endsWith(".docx") || sample === "notes.docx") check(/달라짐 0 왼쪽만 0 오른쪽만 0/.test(stats), "compare has no differences");
+  if (!sample.endsWith(".docx") || ["notes.docx", "boxes.docx"].includes(sample)) check(/달라짐 0 왼쪽만 0 오른쪽만 0/.test(stats), "compare has no differences");
   // DOCX original shows run-level formatting, so it lines up with its HWPX (sample.docx has one partly bold paragraph)
   if (sample.endsWith(".docx")) {
     const partBold = await page.$$eval("strong", (ss) => ss.some((s) => s.closest(".blk") && s.closest(".blk").innerText.trim().length > s.innerText.length + 5));
@@ -162,6 +162,17 @@ for (const sample of samples) {
           const lines = has(direct, "top", "SOLID", ' width="0.[78] mm"') && has(direct, "left", "NONE") && has(cells("3-2")[1], "bottom", "DOUBLE_SLIM", '[^>]*color="#FF0000"') && has(cells("2-3")[1], "bottom", "DASH") && has(cells("3-3")[1], "top", "DASH");
           const none = ["left", "right", "top", "bottom"].every((s) => has(plain, s, "NONE"));
           check(style && shade && lines && none, `download ${f}: table style (${style}), cell shading (${shade}), borders (${lines}), borderless table (${none})`);
+        }
+        if (sample === "boxes.docx") {
+          const rects = xml.match(/<hp:rect [\s\S]*?<\/hp:rect>/g) || [];
+          const floating = rects.some((r) => r.includes("둘째 줄") && /textWrap="SQUARE"/.test(r) && /horzAlign="RIGHT"/.test(r) && r.includes('faceColor="#D0F0D0"') && /<hp:lineShape color="#FF0000" width="150"/.test(r));
+          const inline = rects.some((r) => r.includes("줄 안에") && /treatAsChar="1"/.test(r));
+          const header = strFromU8(z["Contents/header.xml"]);
+          const paraOf = (text) => new RegExp(`<hh:paraPr id="${/paraPrIDRef="(\d+)"/.exec(xml.split("<hp:p ").find((p) => p.includes(text)))[1]}"[\\s\\S]*?</hh:paraPr>`).exec(header)[0];
+          const fillOf = (text) => new RegExp(`<hh:borderFill id="${/<hh:border borderFillIDRef="(\d+)"/.exec(paraOf(text))[1]}"[\\s\\S]*?</hh:borderFill>`).exec(header)[0];
+          const under = /bottomBorder type="SOLID"[^>]*color="#0070C0"/.test(fillOf("아래 선이"));
+          const box = /faceColor="#FFF2CC"/.test(fillOf("상자로 묶은 첫")) && /connect="1"/.test(paraOf("상자로 묶은 둘째")) && /connect="0"/.test(paraOf("아래 선이"));
+          check(rects.length === 2 && floating && inline && under && box, `download ${f}: ${rects.length} text boxes, floating (${floating}), inline (${inline}), line under paragraph (${under}), boxed paragraphs (${box})`);
         }
         if (sample === "sample.docx") {
           // the 24 pt before "3. 추진 일정" sits below the table; list items keep no space between them
