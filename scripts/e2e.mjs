@@ -89,7 +89,7 @@ for (const sample of samples) {
   check(true, `compare ${await page.$eval("#left", (s) => s.selectedOptions[0].text)} ↔ ${await page.$eval("#right", (s) => s.selectedOptions[0].text)}: ${stats}`);
   // HWP/HWPX conversions must not lose, split or join any line
   // objects.hwpx: kordoc reads the prompt of an empty form field and skips the table caption; the DOCX is the other way round
-  if (sample === "objects.hwpx") check(/같음 9 달라짐 0 왼쪽만 1 오른쪽만 2/.test(stats), "compare differs only in the form field prompt and the caption");
+  if (sample === "objects.hwpx") check(/같음 11 달라짐 0 왼쪽만 1 오른쪽만 2/.test(stats), "compare differs only in the form field prompt and the caption");
   else if (!sample.endsWith(".docx") || ["notes.docx", "boxes.docx"].includes(sample)) check(/달라짐 0 왼쪽만 0 오른쪽만 0/.test(stats), "compare has no differences");
   // DOCX original shows run-level formatting, so it lines up with its HWPX (sample.docx has one partly bold paragraph)
   if (sample.endsWith(".docx")) {
@@ -118,10 +118,14 @@ for (const sample of samples) {
         check(ok && /달라짐 0 왼쪽만 0 오른쪽만 0/.test(stats), `download ${f}: keeps outline/paragraph numbers and bullets (${ok}), compare equal`);
       } else if (sample === "objects.hwpx" && f.endsWith(".docx")) {
         const xml = strFromU8(unzipSync(bytes)["word/document.xml"]);
-        const order = ["묶음 왼쪽 글상자", "묶음 오른쪽 글상자", "표보다 위에 있는 글", "표 왼쪽", "표 아래 설명글", "⑩", "성명: "].map((t) => xml.indexOf(t));
+        const order = ["묶음 왼쪽 글상자", "묶음 오른쪽 글상자", "표보다 위에 있는 글", "표 왼쪽", "표 아래 설명글", "⑩", "성명: ", "떠 있는 상자"].map((t) => xml.indexOf(t));
         const inOrder = order.every((p, i) => p > (order[i - 1] ?? 0));
         const scripts = /"superscript"\/>(?:(?!<w:t[ >]).)*<w:t[^>]*>2</.test(xml) && /"subscript"\/>(?:(?!<w:t[ >]).)*<w:t[^>]*>2</.test(xml);
         check(inOrder && scripts && !xml.includes("입력하세요"), `download ${f}: group, caption and composed characters in order (${inOrder}), super/subscript (${scripts}), no form field prompt`);
+        const drawings = xml.match(/<w:drawing>[\s\S]*?<\/w:drawing>/g) || [], one = (...res) => drawings.some((d) => res.every((x) => x.test(d)));
+        const grouped = one(/<wp:inline /, /<wpg:wgp>/, /<a:off x="2159000" y="0"/, /묶음 오른쪽 글상자/); // 17000 HWPUNIT from the left
+        const floats = one(/<wp:positionH relativeFrom="column"><wp:posOffset>254000</, /prst="roundRect"/, /D0F0D0/, /떠 있는 상자/) && one(/prst="ellipse"/) && one(/<a:custGeom>/) && one(/prst="line"/, /<a:tailEnd type="triangle"/);
+        check(drawings.length === 5 && grouped && floats, `download ${f}: ${drawings.length} drawings, group (${grouped}), floating shapes (${floats})`);
       } else if (sample === "notes.hwpx" && f.endsWith(".docx")) {
         const z = unzipSync(bytes), part = (re) => Object.keys(z).filter((n) => re.test(n)).map((n) => strFromU8(z[n])).join("");
         const header = part(/word\/header\d+\.xml$/).includes("2026년 사업 보고서");

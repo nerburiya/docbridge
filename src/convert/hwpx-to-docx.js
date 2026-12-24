@@ -5,7 +5,7 @@
 // directly. Carried over: runs (bold, italic, underline, strike, size, fonts,
 // colour), paragraph alignment, indents, spacing, line spacing, page breaks,
 // tables (column widths, row heights, merges, vertical alignment, borders,
-// shading, nested tables), text box contents (as body text, like kordoc does),
+// shading, nested tables), text boxes, lines and groups (docx-shape.js draws them),
 // images, headers/footers (both/odd/even pages, page numbers), footnotes and endnotes,
 // page size/orientation/margins.
 // Hangul automatic numbering, outline numbers and bullets become plain text in front of the
@@ -19,6 +19,7 @@ import {
 } from "docx";
 import { unzipSync, strFromU8 } from "fflate";
 import { parseXml, kids, kid, FMT } from "./docx-to-hwpx.js";
+import { ShapeRun } from "./docx-shape.js";
 
 const TW = 1 / 5; // twips per HWPUNIT
 const ALIGN = { LEFT: AlignmentType.LEFT, CENTER: AlignmentType.CENTER, RIGHT: AlignmentType.RIGHT, JUSTIFY: AlignmentType.JUSTIFIED, DISTRIBUTE: AlignmentType.DISTRIBUTE, DISTRIBUTE_SPACE: AlignmentType.DISTRIBUTE };
@@ -140,7 +141,7 @@ function paraMarker(head, ctx) {
   }).replace(/\^/g, "").trim();
 }
 
-const SHAPES = new Set(["hp:rect", "hp:ellipse", "hp:polygon", "hp:arc", "hp:curve", "hp:container"]);
+const SHAPES = new Set(["hp:rect", "hp:ellipse", "hp:polygon", "hp:arc", "hp:curve", "hp:line", "hp:connectLine", "hp:container"]);
 
 // Private-use characters that only Hangul's fonts can draw: boxed digits (U+F02B1..), and circled
 // numbers from 10 up made of two halves (U+F0289.. tens, U+F0292.. units)
@@ -149,7 +150,102 @@ export const plainGlyphs = (s) => s.replace(/[\u{F02B1}-\u{F02B9}]/gu, (c) => `[
   return v <= 50 ? FMT.decimalEnclosedCircle(v) : `(${v})`;
 });
 
-// Text and pictures inside a drawing object. A group's members come out one after another.
+// Where a shape's own box (orgSz) ends up: renderingInfo holds a translation, then scale and rotation
+// for each enclosing group and the shape itself, all relative to the outermost object
+function placed(el) {
+  const mul = (a, b) => [a[0] * b[0] + a[1] * b[3], a[0] * b[1] + a[1] * b[4], a[0] * b[2] + a[1] * b[5] + a[2], a[3] * b[0] + a[4] * b[3], a[3] * b[1] + a[4] * b[4], a[3] * b[2] + a[4] * b[5] + a[5]];
+  const ms = kids(kid(el, "hp:renderingInfo")).map((m) => ({ rot: m.name === "hc:rotMatrix", e: [1, 2, 3, 4, 5, 6].map((i) => n(m, "e" + i)) }));
+  let m = [1, 0, 0, 0, 1, 0];
+  for (let i = 0; i < ms.length; i++) { // each scale is applied before the rotation written after it
+    if (!ms[i].rot && ms[i + 1]?.rot) { m = mul(mul(m, ms[i + 1].e), ms[i].e); i++; } else m = mul(m, ms[i].e);
+  }
+  const org = kid(el, "hp:orgSz"), ow = n(org, "width"), oh = n(org, "height");
+  const w = ow * Math.hypot(m[0], m[3]), h = oh * Math.hypot(m[1], m[4]);
+  const cx = m[0] * ow / 2 + m[1] * oh / 2 + m[2], cy = m[3] * ow / 2 + m[4] * oh / 2 + m[5];
+  const deg = Math.round(Math.atan2(m[3], m[0]) * 1800 / Math.PI) / 10;
+  return { x: cx - w / 2, y: cy - h / 2, w, h, rot: (deg + 360) % 360, flipV: m[0] * m[4] - m[1] * m[3] < 0, ow, oh };
+}
+
+const visible = (c) => hex(c) || undefined;
+function shapeFill(el) {
+  const brush = kid(el, "hc:fillBrush"), win = kid(brush, "hc:winBrush"), grad = kid(brush, "hc:gradation");
+  if (visible(at(win, "faceColor"))) return { color: visible(at(win, "faceColor")), alpha: n(win, "alpha") };
+  const stops = kids(grad, "hc:color").map((c) => visible(at(c, "value"))).filter(Boolean);
+  return stops.length > 1 ? { stops, angle: n(grad, "angle"), alpha: n(grad, "alpha") } : undefined;
+}
+
+function shapeLine(el) {
+  const l = kid(el, "hp:lineShape"), style = at(l, "style");
+  if (!l || style === "NONE") return undefined;
+  const arrow = (k) => { const v = at(l, k); return v && v !== "NORMAL"; };
+  return { style, width: n(l, "width"), color: hex(at(l, "color")) || "000000", double: /DOUBLE|SLIM/.test(style), head: arrow("headStyle"), tail: arrow("tailStyle") };
+}
+
+// One shape, or null if Word cannot hold it as a shape
+function readPart(el, ctx) {
+  const p = placed(el);
+  if (el.name === "hp:pic") {
+    const file = ctx.bin(at(kid(el, "hc:img"), "binaryItemIDRef"));
+    return file ? { ...p, pic: file } : null;
+  }
+  const line = shapeLine(el);
+  if (el.name === "hp:line" || el.name === "hp:connectLine") {
+    const pt = (k) => kid(el, "hc:" + k) || kid(el, "hp:" + k), a = pt("startPt"), b = pt("endPt");
+    return line ? { ...p, geom: "line", line, flipH: n(b, "x") < n(a, "x"), flipV: p.flipV !== n(b, "y") < n(a, "y") } : null;
+  }
+  const geom = { "hp:rect": n(el, "ratio") ? "roundRect" : "rect", "hp:ellipse": "ellipse", "hp:polygon": "polygon" }[el.name];
+  if (!geom) return null;
+  const pts = geom === "polygon" ? kids(el, "hc:pt").map((q) => [n(q, "x"), n(q, "y")]) : undefined;
+  if (pts && pts.length < 2) return null;
+  const dt = kid(el, "hp:drawText"), sub = kid(dt, "hp:subList"), tm = kid(dt, "hp:textMargin");
+  const blocks = dt ? readParas(sub, { ...ctx, inBox: true }) : undefined, last = blocks?.at(-1);
+  if (last?.kind === "p") { last.lastInCell = true; last.pp = { ...last.pp, next: 0 }; }
+  // Word cuts off lines that reach into the margin, Hangul lets them; give up margins that do not move the text
+  const inset = ["left", "right", "top", "bottom"].map((k) => (tm ? n(tm, k) : 283));
+  if (at(sub, "vertAlign") !== "BOTTOM") {
+    if (at(sub, "vertAlign") === "CENTER") inset[2] = Math.max(0, inset[2] - inset[3]);
+    inset[3] = 0;
+  }
+  return {
+    ...p, geom, points: pts, pointsW: p.ow, pointsH: p.oh, line, fill: shapeFill(el), vAlign: at(sub, "vertAlign"),
+    inset, blocks,
+  };
+}
+
+const hasNote = (blocks) => blocks.some((b) => (b.kind === "p" ? b.runs.some((r) => r.note) : b.kind === "tbl" && b.cells.some((c) => hasNote(c.blocks))));
+
+// The whole object as a Word drawing, or null: Word allows no shape or note inside a text box
+function readDrawing(el, ctx) {
+  if (ctx.inBox) return null;
+  const group = el.name === "hp:container", saved = structuredClone(ctx.counts);
+  const members = (g) => kids(g).flatMap((k) => (k.name === "hp:container" ? members(k) : k.name === "hp:pic" || SHAPES.has(k.name) ? [k] : []));
+  const parts = (group ? members(el) : [el]).map((k) => readPart(k, ctx));
+  if (!parts.length || parts.some((p) => !p || (p.blocks && hasNote(p.blocks)))) {
+    for (const k in ctx.counts) delete ctx.counts[k];
+    Object.assign(ctx.counts, saved); // read again as body text
+    if (el.name !== "hp:line" && el.name !== "hp:connectLine") ctx.flat.n++;
+    return null;
+  }
+  const sz = kid(el, "hp:sz"), pos = kid(el, "hp:pos"), out = kid(el, "hp:outMargin");
+  const w = n(sz, "width") || parts[0].w, h = n(sz, "height") || (group ? parts[0].h : 0);
+  if (!group && !parts[0].rot) Object.assign(parts[0], { w, h });
+  const axis = (dir, none) => {
+    const v = at(pos, dir + "Align"), align = v !== none && !(n(pos, dir + "Offset") | 0) ? { LEFT: "left", TOP: "top", CENTER: "center", RIGHT: "right", BOTTOM: "bottom" }[v] : undefined;
+    return { rel: at(pos, dir + "RelTo"), align, off: n(pos, dir + "Offset") | 0 };
+  };
+  return {
+    group, parts, w: group ? w : parts[0].w, h: group ? h : parts[0].h,
+    float: at(pos, "treatAsChar") === "1" ? null : {
+      wrap: at(el, "textWrap"), h: axis("horz", "LEFT"), v: axis("vert", "TOP"), z: n(el, "zOrder"),
+      dist: ["left", "right", "top", "bottom"].map((k) => n(out, k)),
+    },
+  };
+}
+
+// Laid over or under the text: has to float in Word too
+const overText = (el) => /^(IN_FRONT_OF|BEHIND)_TEXT$/.test(at(el, "textWrap")) && at(kid(el, "hp:pos"), "treatAsChar") === "0";
+
+// Text and pictures inside a drawing object, for the body text. A group's members come out one after another.
 function readShape(el, ctx) {
   const dt = kid(el, "hp:drawText");
   const out = dt ? readParas(kid(dt, "hp:subList"), ctx) : [];
@@ -213,10 +309,11 @@ function readParas(list, ctx) {
     };
     let cur = { kind: "p", pp, mark, seg, runs: [], pageBreak: at(p, "pageBreak") === "1" };
     const flush = (force) => {
-      if (force || cur.runs.some((r) => r.text.trim() || r.note || r.field)) out.push(cur);
+      if (force || cur.runs.some((r) => r.text.trim() || r.note || r.field || r.shape)) out.push(cur);
       cur = { kind: "p", pp, mark, seg, runs: [], pageBreak: false };
     };
-    let objects = 0;
+    const start = out.length;
+    let objects = 0, shape;
     const below = [];
     const place = (el, blocks) => {
       blocks = captioned(el, blocks, ctx);
@@ -238,12 +335,21 @@ function readParas(list, ctx) {
         else if (k.name === "hp:ctrl") cur.runs.push(...readCtrl(k, cp, ctx));
         else if (k.name === "hp:compose") cur.runs.push({ ...cp, text: plainGlyphs(at(k, "composeText") || "") });
         else if (k.name === "hp:tbl") place(k, [{ ...readTable(k, ctx), align: pp.align }]);
+        else if ((SHAPES.has(k.name) || (k.name === "hp:pic" && overText(k))) && (shape = readDrawing(k, ctx))) {
+          cur.runs.push({ ...cp, text: "", shape });
+          below.push(...captioned(k, [], ctx));
+        }
         else if (k.name === "hp:pic") place(k, [readPic(k, ctx, pp.align)].filter(Boolean));
         else if (SHAPES.has(k.name)) place(k, readShape(k, ctx));
       }
     }
     // keep empty paragraphs (they are spacing in Hangul documents), drop the shell around objects
     if (cur.runs.length || !objects) flush(true);
+    // The stored line height includes the table or picture that now stands on its own
+    if (objects) for (const b of out.slice(start)) if (b.kind === "p" && b.seg === seg) {
+      b.seg = undefined;
+      b.thin = !b.runs.some((r) => r.text.trim() || r.note || r.field);
+    }
     out.push(...below);
   }
   return out;
@@ -268,7 +374,7 @@ function readTable(tbl, ctx) {
       if (last?.kind === "p") last.lastInCell = true;
       // Does Hangul's own layout (one line per paragraph) fit the stored cell height?
       const pad = own || kid(tbl, "hp:inMargin");
-      const oneLine = cell.blocks.every((b) => b.kind === "p" && (!b.seg || b.seg.lines <= 1));
+      const oneLine = cell.blocks.every((b) => b.kind === "p" && (!b.seg || b.seg.lines <= 1) && !b.runs.some((r) => r.shape));
       const bottom = Math.max(0, ...cell.blocks.map((b) => b.seg?.bottom || 0));
       cell.fits = oneLine && bottom + n(pad, "top") + n(pad, "bottom") <= cell.height + 10;
     }
@@ -346,7 +452,7 @@ export function readHwpx(bytes) {
     if (id && href) items.set(id, href);
   }
   const ctx = {
-    head, counts: {}, outlineId: "1", hf: [], pageNum: null, pageFmt: undefined,
+    head, counts: {}, flat: { n: 0 }, outlineId: "1", hf: [], pageNum: null, pageFmt: undefined,
     bin: (id) => {
       const href = items.get(id) || Object.keys(z).find((k) => k.startsWith("BinData/" + id + "."));
       const data = href && (z[href] || z["Contents/" + href]);
@@ -376,7 +482,7 @@ export function readHwpx(bytes) {
     }
     blocks.push(...readParas(sec, ctx));
   }
-  return { page: page || { w: 59528, h: 84188, top: 5668, bottom: 4252, left: 8504, right: 8504, header: 4252, footer: 4252, gutter: 0 }, blocks, first, hf: ctx.hf, pageNum: ctx.pageNum, pageFmt: ctx.pageFmt };
+  return { page: page || { w: 59528, h: 84188, top: 5668, bottom: 4252, left: 8504, right: 8504, header: 4252, footer: 4252, gutter: 0 }, blocks, first, hf: ctx.hf, pageNum: ctx.pageNum, pageFmt: ctx.pageFmt, flat: ctx.flat.n };
 }
 
 // ---------- model -> DOCX ----------
@@ -385,6 +491,14 @@ function markRun(m) {
 }
 
 function textRuns(r, ctx) {
+  if (r.shape) {
+    const parts = r.shape.parts.map((p) => {
+      if (!p.blocks) return p;
+      const body = children(p.blocks, ctx, Math.max(600, Math.round((p.w - p.inset[0] - p.inset[1]) * TW)));
+      return { ...p, body: body.length && !(body.at(-1) instanceof Table) ? body : [...body, spacer()] };
+    });
+    return [new ShapeRun({ ...r.shape, parts })];
+  }
   if (r.note) {
     const Ref = r.note.end ? EndnoteReferenceRun : FootnoteReferenceRun;
     return [new Ref({ children: children(r.note.blocks, { ...ctx, headings: [], hi: 0 }, ctx.bodyW) })];
@@ -421,6 +535,7 @@ function paragraph(b, ctx) {
   if (pp.intent < 0) { indent.left = Math.round((pp.left - pp.intent) * TW); indent.hanging = Math.round(-pp.intent * TW); }
   else { if (pp.left) indent.left = Math.round(pp.left * TW); if (pp.intent) indent.firstLine = Math.round(pp.intent * TW); }
   if (pp.right) indent.right = Math.round(pp.right * TW);
+  if (b.thin) return new Paragraph({ alignment: ALIGN[pp.align], indent, ...THIN, pageBreakBefore: b.pageBreak || undefined, children: b.runs.flatMap((r) => textRuns(r, ctx)) });
   const spacing = { before: Math.round((pp.prev || 0) * TW), after: Math.round((pp.next || 0) * TW) };
   // Hangul's percent spacing is a multiple of the largest font size on the line, the same pitch
   // whatever the font; Word's "auto" depends on font metrics, so use an exact pitch instead.
@@ -428,7 +543,8 @@ function paragraph(b, ctx) {
   // Hangul leaves out the gap below the last line of a cell; Word cannot, so a one-line
   // paragraph at the end of a cell gets just the line height (else rows grow and forms spill).
   const seg = b.seg?.height > 0 ? b.seg : null;
-  if (seg && b.lastInCell && seg.lines === 1) Object.assign(spacing, { line: Math.round(seg.height * TW), lineRule: LineRuleType.EXACT });
+  if (b.runs.some((r) => r.shape && !r.shape.float)) { /* an exact line would cut the shape off */ }
+  else if (seg && b.lastInCell && seg.lines === 1) Object.assign(spacing, { line: Math.round(seg.height * TW), lineRule: LineRuleType.EXACT });
   else if (seg && pp.lsType === "PERCENT") Object.assign(spacing, { line: Math.round((seg.height + seg.gap) * TW), lineRule: LineRuleType.EXACT });
   else if (pp.lsType === "PERCENT" && pp.lsValue) Object.assign(spacing, { line: Math.round(size * pp.lsValue / 100 * 20), lineRule: LineRuleType.EXACT });
   else if (pp.lsType === "FIXED" && pp.lsValue) Object.assign(spacing, { line: Math.round(pp.lsValue * TW), lineRule: LineRuleType.EXACT });
@@ -503,7 +619,8 @@ function image(b, maxW) {
 
 // Word needs a paragraph after a table at the end of a cell and between two tables;
 // Hangul has none there, so make it 1 pt high instead of a full line.
-const spacer = () => new Paragraph({ spacing: { before: 0, after: 0, line: 20, lineRule: LineRuleType.EXACT }, run: { size: 2 } });
+const THIN = { spacing: { before: 0, after: 0, line: 20, lineRule: LineRuleType.EXACT }, run: { size: 2 } };
+const spacer = () => new Paragraph(THIN);
 
 function children(blocks, ctx, maxW) {
   const out = [];
@@ -561,6 +678,7 @@ export async function hwpxToDocx(hwpx, opts = {}) {
   // ponytail: one DOCX section, so a header that changes later in the document cannot follow
   const warnings = src.hf.some((x, i) => src.hf.findIndex((y) => y.kind === x.kind && y.page === x.page) < i)
     ? ["문서 중간에 바뀌는 머리말·꼬리말은 처음 것만 옮겼습니다."] : [];
+  if (src.flat) warnings.push(`도형 ${src.flat}개는 모양을 옮기지 못해 안의 글만 본문에 넣었습니다.`);
   // Hangul may set a footer at the top of its area; Word measures from the footer's last line
   const foot = src.hf.find((x) => x.kind === "footer");
   const footH = foot?.vAlign === "TOP" ? foot.blocks.at(-1)?.seg?.bottom : 0;
