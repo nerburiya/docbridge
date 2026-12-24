@@ -88,7 +88,9 @@ for (const sample of samples) {
   const stats = await page.$eval("#stats", (s) => s.innerText.replace(/\s+/g, " "));
   check(true, `compare ${await page.$eval("#left", (s) => s.selectedOptions[0].text)} ↔ ${await page.$eval("#right", (s) => s.selectedOptions[0].text)}: ${stats}`);
   // HWP/HWPX conversions must not lose, split or join any line
-  if (!sample.endsWith(".docx") || ["notes.docx", "boxes.docx"].includes(sample)) check(/달라짐 0 왼쪽만 0 오른쪽만 0/.test(stats), "compare has no differences");
+  // objects.hwpx: kordoc reads the prompt of an empty form field and skips the table caption; the DOCX is the other way round
+  if (sample === "objects.hwpx") check(/같음 9 달라짐 0 왼쪽만 1 오른쪽만 2/.test(stats), "compare differs only in the form field prompt and the caption");
+  else if (!sample.endsWith(".docx") || ["notes.docx", "boxes.docx"].includes(sample)) check(/달라짐 0 왼쪽만 0 오른쪽만 0/.test(stats), "compare has no differences");
   // DOCX original shows run-level formatting, so it lines up with its HWPX (sample.docx has one partly bold paragraph)
   if (sample.endsWith(".docx")) {
     const partBold = await page.$$eval("strong", (ss) => ss.some((s) => s.closest(".blk") && s.closest(".blk").innerText.trim().length > s.innerText.length + 5));
@@ -114,6 +116,12 @@ for (const sample of samples) {
         const texts = r.blocks.map((b) => `${b.type}:${b.text}`);
         const ok = ["heading:2. 둘째 개요", "paragraph:3. 번호 셋", "paragraph:● 글머리 나"].every((t) => texts.includes(t));
         check(ok && /달라짐 0 왼쪽만 0 오른쪽만 0/.test(stats), `download ${f}: keeps outline/paragraph numbers and bullets (${ok}), compare equal`);
+      } else if (sample === "objects.hwpx" && f.endsWith(".docx")) {
+        const xml = strFromU8(unzipSync(bytes)["word/document.xml"]);
+        const order = ["묶음 왼쪽 글상자", "묶음 오른쪽 글상자", "표보다 위에 있는 글", "표 왼쪽", "표 아래 설명글", "⑩", "성명: "].map((t) => xml.indexOf(t));
+        const inOrder = order.every((p, i) => p > (order[i - 1] ?? 0));
+        const scripts = /"superscript"\/>(?:(?!<w:t[ >]).)*<w:t[^>]*>2</.test(xml) && /"subscript"\/>(?:(?!<w:t[ >]).)*<w:t[^>]*>2</.test(xml);
+        check(inOrder && scripts && !xml.includes("입력하세요"), `download ${f}: group, caption and composed characters in order (${inOrder}), super/subscript (${scripts}), no form field prompt`);
       } else if (sample === "notes.hwpx" && f.endsWith(".docx")) {
         const z = unzipSync(bytes), part = (re) => Object.keys(z).filter((n) => re.test(n)).map((n) => strFromU8(z[n])).join("");
         const header = part(/word\/header\d+\.xml$/).includes("2026년 사업 보고서");
@@ -164,6 +172,8 @@ for (const sample of samples) {
           check(style && shade && lines && none, `download ${f}: table style (${style}), cell shading (${shade}), borders (${lines}), borderless table (${none})`);
         }
         if (sample === "boxes.docx") {
+          const sup = new Set([...strFromU8(z["Contents/header.xml"]).matchAll(/<hh:charPr id="(\d+)"(?:(?!<\/hh:charPr>)[\s\S])*<hh:supscript\/>/g)].map((m) => m[1]));
+          check(sup.has(/charPrIDRef="(\d+)"><hp:t>위첨자/.exec(xml)?.[1]), `download ${f}: superscript`);
           const rects = xml.match(/<hp:rect [\s\S]*?<\/hp:rect>/g) || [];
           const floating = rects.some((r) => r.includes("둘째 줄") && /textWrap="SQUARE"/.test(r) && /horzAlign="RIGHT"/.test(r) && r.includes('faceColor="#D0F0D0"') && /<hp:lineShape color="#FF0000" width="150"/.test(r));
           const inline = rects.some((r) => r.includes("줄 안에") && /treatAsChar="1"/.test(r));
@@ -185,6 +195,9 @@ for (const sample of samples) {
           check(gap && list && lines, `download ${f}: space below table (${gap}), list spacing (${list}), line height by font (${lines})`);
         }
         if (sample === "images.docx") {
+          // one-row table around a picture sits in the line, other tables float
+          const inLine = [...xml.matchAll(/<hp:tbl [^>]*rowCnt="(\d+)"[\s\S]*?<hp:pos treatAsChar="(\d)"[\s\S]*?<\/hp:tbl>/g)].map((m) => m[2] === (m[1] === "1" && m[0].includes("<hp:pic ") ? "1" : "0"));
+          check(inLine.length > 0 && inLine.every(Boolean), `download ${f}: picture table keeps its place in the text`);
           const pics = xml.match(/<hp:pic [\s\S]*?<\/hp:pic>/g) || [];
           const stored = pics.every((p) => { const id = /binaryItemIDRef="(\w+)"/.exec(p)[1]; return Object.keys(z).some((n) => n.startsWith(`BinData/${id}.`) && z[n].length); });
           const sized = pics.some((p) => p.includes('<hp:curSz width="30000" height="15000"/>')); // 300 x 150 pt

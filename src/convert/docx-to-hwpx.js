@@ -60,6 +60,7 @@ function runProps(rPr, theme) {
     bold: on(kid(rPr, "w:b")),
     italic: on(kid(rPr, "w:i")),
     underline: u ? val(u) !== "none" : undefined,
+    script: { superscript: "sup", subscript: "sub", baseline: "" }[val(kid(rPr, "w:vertAlign"))],
     strike: on(kid(rPr, "w:strike")) ?? on(kid(rPr, "w:dstrike")),
     size: num(kid(rPr, "w:sz"), "w:val") && num(kid(rPr, "w:sz"), "w:val") / 2, // pt
     fontH: f && (f.attrs["w:eastAsia"] || theme[f.attrs["w:eastAsiaTheme"]] || f.attrs["w:ascii"] || theme[f.attrs["w:asciiTheme"]]),
@@ -507,7 +508,7 @@ function collectRuns(el, ctx, baseR, out, para) {
     }
   }
 }
-const same = (a, b) => ["bold", "italic", "underline", "strike", "size", "fontH", "fontL", "color"].every((k) => a[k] === b[k]);
+const same = (a, b) => ["bold", "italic", "underline", "strike", "script", "size", "fontH", "fontL", "color"].every((k) => a[k] === b[k]);
 function push(out, props, text) {
   if (!text) return;
   const last = out[out.length - 1];
@@ -782,7 +783,7 @@ class Header {
   char(r) {
     const h = this.font(r.fontH || r.fontL), l = this.font(r.fontL || r.fontH);
     const size = Math.round((r.size || 10) * 100);
-    const key = [h, l, size, r.color, !!r.bold, !!r.italic, !!r.underline, !!r.strike].join("|");
+    const key = [h, l, size, r.color, !!r.bold, !!r.italic, !!r.underline, !!r.strike, r.script || ""].join("|");
     if (!this.chars.has(key)) {
       const id = this.charNext++;
       this.chars.set(key, `<hh:charPr id="${id}" height="${size}" textColor="${r.color || "#000000"}" shadeColor="none" useFontSpace="0" useKerning="0" symMark="NONE" borderFillIDRef="1">`
@@ -791,6 +792,7 @@ class Header {
         + (r.italic ? "<hh:italic/>" : "") + (r.bold ? "<hh:bold/>" : "")
         + (r.underline ? '<hh:underline type="BOTTOM" shape="SOLID" color="#000000"/>' : "")
         + (r.strike ? '<hh:strikeout shape="SOLID" color="#000000"/>' : "")
+        + (r.script ? `<hh:${r.script === "sup" ? "supscript" : "subscript"}/>` : "")
         + "</hh:charPr>");
     }
     return /id="(\d+)"/.exec(this.chars.get(key))[1];
@@ -945,12 +947,16 @@ function writeBlocks(blocks, head, w, first = "") {
       out += `<hp:p paraPrIDRef="${head.para(b.pp, b.heading, lineShape(b))}" styleIDRef="0"${b.pageBreak ? ' pageBreak="1"' : ""}>`
         + (first ? runs.replace(/^<hp:run charPrIDRef="\d+">/, (m) => m + first) : runs) + "</hp:p>";
     } else {
-      out += `<hp:p paraPrIDRef="${head.para({}, 0)}" styleIDRef="0"${b.pageBreak ? ' pageBreak="1"' : ""}><hp:run charPrIDRef="${head.char({})}">${first}${writeTable(b, head, w)}</hp:run></hp:p>`;
+      out += `<hp:p paraPrIDRef="${isFigure(b) ? head.para({ align: b.align }, 0, { size: 10, factor: 1 }) : head.para({}, 0)}" styleIDRef="0"${b.pageBreak ? ' pageBreak="1"' : ""}><hp:run charPrIDRef="${head.char({})}">${first}${writeTable(b, head, w)}</hp:run></hp:p>`;
     }
     first = "";
   }
   return out;
 }
+
+// A one-row table around a picture cannot break. As a floating table that no longer fits the page,
+// Hangul moves it to the next one and lets the text after it run ahead; in the line, the text waits.
+const isFigure = (t) => t.rows.length === 1 && t.rows[0].cells.some((c) => c.blocks.some((b) => b.kind === "p" && b.runs.some((r) => r.img && !r.img.anchor)));
 
 let tableId = 1000;
 function writeTable(t, head, maxW) {
@@ -992,7 +998,7 @@ function writeTable(t, head, maxW) {
   }).join("") + "</hp:tr>").join("");
   return `<hp:tbl id="${++tableId}" zOrder="0" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="CELL" repeatHeader="${t.rows[0]?.header ? 1 : 0}" rowCnt="${t.rows.length}" colCnt="${t.cols}" cellSpacing="0" borderFillIDRef="2" noShading="0">`
     + `<hp:sz width="${width}" widthRelTo="ABSOLUTE" height="${height}" heightRelTo="ABSOLUTE" protect="0"/>`
-    + '<hp:pos treatAsChar="0" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="' + t.align + '" vertOffset="0" horzOffset="0"/>'
+    + `<hp:pos treatAsChar="${isFigure(t) ? 1 : 0}"` + ' affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="' + t.align + '" vertOffset="0" horzOffset="0"/>'
     + '<hp:outMargin left="0" right="0" top="0" bottom="' + (t.gap || 0) * HU + '"/><hp:inMargin left="510" right="510" top="141" bottom="141"/>'
     + rows + "</hp:tbl>";
 }

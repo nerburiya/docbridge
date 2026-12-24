@@ -14,7 +14,7 @@
 
 import {
   Document, Packer, Paragraph, TextRun, Tab, Table, TableRow, TableCell, ImageRun, HeadingLevel,
-  WidthType, AlignmentType, BorderStyle, LineRuleType, VerticalAlign, ShadingType, PageOrientation,
+  HorizontalPositionRelativeFrom, VerticalPositionRelativeFrom, WidthType, AlignmentType, BorderStyle, LineRuleType, VerticalAlign, ShadingType, PageOrientation,
   HeightRule, TableLayoutType, TableBorders, Header, Footer, PageNumber, FootnoteReferenceRun, EndnoteReferenceRun,
 } from "docx";
 import { unzipSync, strFromU8 } from "fflate";
@@ -56,6 +56,7 @@ function readHeader(xml) {
       bold: !!kid(c, "hh:bold"), italic: !!kid(c, "hh:italic"),
       // 장평 (glyph width %) and 자간 (% of the font size); Hangul forms shrink these to fit lines
       ratio: n(kid(c, "hh:ratio"), "hangul") || 100, spacing: n(kid(c, "hh:spacing"), "hangul"),
+      sup: !!kid(c, "hh:supscript"), sub: !!kid(c, "hh:subscript"),
       underline: !!u && at(u, "type") !== "NONE",
       strike: !!s && at(s, "shape") !== "NONE" && at(s, "shape") !== undefined,
     });
@@ -87,9 +88,11 @@ function readHeader(xml) {
       return { style: BORDER[type] || BorderStyle.SINGLE, size: Math.max(2, Math.round(parseFloat(at(e, "width")) * 2.835 * 8) || 4), color: hex(at(e, "color")) || "000000" };
     };
     const face = at(kid(kid(b, "hc:fillBrush"), "hc:winBrush"), "faceColor");
+    const pic = kid(kid(b, "hc:fillBrush"), "hc:imgBrush");
     fills.set(at(b, "id"), {
       borders: { top: side("top"), bottom: side("bottom"), left: side("left"), right: side("right") },
       fill: hex(face) && hex(face) !== "FFFFFF" ? hex(face) : undefined,
+      pic: pic && { id: at(kid(pic, "hc:img"), "binaryItemIDRef"), stretch: at(pic, "mode") === "TOTAL" },
     });
   }
   return { chars, paras, fills, numberings, bullets };
@@ -139,6 +142,36 @@ function paraMarker(head, ctx) {
 
 const SHAPES = new Set(["hp:rect", "hp:ellipse", "hp:polygon", "hp:arc", "hp:curve", "hp:container"]);
 
+// Private-use characters that only Hangul's fonts can draw: boxed digits (U+F02B1..), and circled
+// numbers from 10 up made of two halves (U+F0289.. tens, U+F0292.. units)
+export const plainGlyphs = (s) => s.replace(/[\u{F02B1}-\u{F02B9}]/gu, (c) => `[${c.codePointAt(0) - 0xf02b0}]`).replace(/([\u{F0289}-\u{F0291}])([\u{F0292}-\u{F029B}])/gu, (_, a, b) => {
+  const v = (a.codePointAt(0) - 0xf0288) * 10 + b.codePointAt(0) - 0xf0292;
+  return v <= 50 ? FMT.decimalEnclosedCircle(v) : `(${v})`;
+});
+
+// Text and pictures inside a drawing object. A group's members come out one after another.
+function readShape(el, ctx) {
+  const dt = kid(el, "hp:drawText");
+  const out = dt ? readParas(kid(dt, "hp:subList"), ctx) : [];
+  for (const k of kids(el)) {
+    if (k.name === "hp:pic") { const img = readPic(k, ctx); if (img) out.push(img); }
+    else if (SHAPES.has(k.name)) out.push(...readShape(k, ctx));
+  }
+  return out;
+}
+
+// An object with its caption above or below it
+function captioned(el, blocks, ctx) {
+  const cap = kid(el, "hp:caption"), text = cap ? readParas(kid(cap, "hp:subList"), ctx) : [];
+  return at(cap, "side") === "TOP" ? [...text, ...blocks] : [...blocks, ...text];
+}
+
+// Floats lower than the line it is anchored to: the paragraph's text comes first
+function isBelow(el) {
+  const pos = kid(el, "hp:pos");
+  return at(pos, "treatAsChar") === "0" && at(pos, "vertRelTo") === "PARA" && at(pos, "vertAlign") === "TOP" && (n(pos, "vertOffset") | 0) >= 500;
+}
+
 const PAGE_FIELD = { PAGE: PageNumber.CURRENT, TOTAL_PAGE: PageNumber.TOTAL_PAGES };
 
 // Headers, footers, notes and page numbers. Returns the runs that stay in the paragraph.
@@ -146,6 +179,11 @@ function readCtrl(ctrl, cp, ctx) {
   const out = [];
   for (const c of kids(ctrl)) {
     const sub = kid(c, "hp:subList");
+    // An empty form field holds its prompt as text. Hangul shows it on screen but never prints it.
+    if (c.name === "hp:fieldBegin" && at(c, "type") === "CLICK_HERE") {
+      const prompt = kids(kid(c, "hp:parameters"), "hp:stringParam").find((x) => at(x, "name") === "Direction");
+      ctx.prompt = prompt && squash(textOf(prompt));
+    } else if (c.name === "hp:fieldEnd") ctx.prompt = "";
     if (c.name === "hp:header" || c.name === "hp:footer") {
       ctx.hf.push({ kind: c.name.slice(3), page: at(c, "applyPageType") || "BOTH", vAlign: at(sub, "vertAlign"), blocks: readParas(sub, ctx) });
     } else if (c.name === "hp:footNote" || c.name === "hp:endNote") {
@@ -179,26 +217,34 @@ function readParas(list, ctx) {
       cur = { kind: "p", pp, mark, seg, runs: [], pageBreak: false };
     };
     let objects = 0;
+    const below = [];
+    const place = (el, blocks) => {
+      blocks = captioned(el, blocks, ctx);
+      if (!blocks.length) return;
+      objects++;
+      if (isBelow(el)) below.push(...blocks);
+      else { flush(); out.push(...blocks); }
+    };
     let marker = paraMarker(pp.head, ctx);
     for (const run of kids(p, "hp:run")) {
       const cp = ctx.head.chars.get(at(run, "charPrIDRef")) || {};
       for (const k of kids(run)) {
         if (k.name === "hp:t") {
-          const t = textOf(k);
+          const t = plainGlyphs(textOf(k));
+          if (ctx.prompt && squash(t) === ctx.prompt) continue;
           if (marker && t.trim()) { cur.runs.push({ ...cp, text: marker + " " }); marker = ""; }
           if (t) cur.runs.push({ ...cp, text: t });
         }
         else if (k.name === "hp:ctrl") cur.runs.push(...readCtrl(k, cp, ctx));
-        else if (k.name === "hp:tbl") { flush(); out.push({ ...readTable(k, ctx), align: pp.align }); objects++; }
-        else if (k.name === "hp:pic") { flush(); const img = readPic(k, ctx); if (img) out.push(img); objects++; }
-        else if (SHAPES.has(k.name)) {
-          const dt = kid(k, "hp:drawText");
-          if (dt) { flush(); out.push(...readParas(kid(dt, "hp:subList"), ctx)); objects++; }
-        }
+        else if (k.name === "hp:compose") cur.runs.push({ ...cp, text: plainGlyphs(at(k, "composeText") || "") });
+        else if (k.name === "hp:tbl") place(k, [{ ...readTable(k, ctx), align: pp.align }]);
+        else if (k.name === "hp:pic") place(k, [readPic(k, ctx, pp.align)].filter(Boolean));
+        else if (SHAPES.has(k.name)) place(k, readShape(k, ctx));
       }
     }
     // keep empty paragraphs (they are spacing in Hangul documents), drop the shell around objects
     if (cur.runs.length || !objects) flush(true);
+    out.push(...below);
   }
   return out;
 }
@@ -217,6 +263,7 @@ function readTable(tbl, ctx) {
         blocks: readParas(sub, ctx),
       });
       const cell = cells[cells.length - 1];
+      cell.back = readBack(cell.fill?.pic, cell.width, cell.height, ctx);
       const last = cell.blocks.at(-1);
       if (last?.kind === "p") last.lastInCell = true;
       // Does Hangul's own layout (one line per paragraph) fit the stored cell height?
@@ -251,12 +298,40 @@ function margins(m) {
   return m ? { top: Math.round(n(m, "top") * TW), bottom: Math.round(n(m, "bottom") * TW), left: Math.round(n(m, "left") * TW), right: Math.round(n(m, "right") * TW) } : undefined;
 }
 
-function readPic(pic, ctx) {
+// Width and height in pixels, from the file itself
+function pixels({ data: d, type }) {
+  const v = new DataView(d.buffer, d.byteOffset, d.byteLength);
+  if (type === "png" && d.length > 24) return [v.getUint32(16), v.getUint32(20)];
+  if (type === "gif" && d.length > 10) return [v.getUint16(6, true), v.getUint16(8, true)];
+  if (type === "bmp" && d.length > 26) return [v.getInt32(18, true), Math.abs(v.getInt32(22, true))];
+  for (let i = 2; type === "jpg" && i + 9 < d.length && d[i] === 0xff; i += 2 + v.getUint16(i + 2)) {
+    if (d[i + 1] >= 0xc0 && d[i + 1] <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(d[i + 1])) return [v.getUint16(i + 7), v.getUint16(i + 5)];
+  }
+  return null;
+}
+
+// Background picture of a cell: stretched over it, or centred at its own size
+function readBack(pic, w, h, ctx) {
+  const file = pic && ctx.bin(pic.id);
+  if (!file || !w || !h) return undefined;
+  const px = !pic.stretch && pixels(file);
+  if (!px) return { ...file, w, h, x: 0, y: 0 };
+  const fit = Math.min(1, w / (px[0] * 75), h / (px[1] * 75)), pw = px[0] * 75 * fit, ph = px[1] * 75 * fit;
+  return { ...file, w: pw, h: ph, x: (w - pw) / 2, y: (h - ph) / 2 };
+}
+
+function readPic(pic, ctx, align) {
   const id = at(kid(pic, "hc:img"), "binaryItemIDRef");
   const file = ctx.bin(id);
   if (!file) return null;
-  const sz = kid(pic, "hp:curSz") || kid(pic, "hp:sz");
-  return { kind: "img", ...file, w: n(sz, "width"), h: n(sz, "height") };
+  // 0 in curSz: that side was never resized
+  const side = (a) => ["hp:curSz", "hp:sz", "hp:orgSz"].map((k) => n(kid(pic, k), a)).find(Boolean) || 0;
+  const pos = kid(pic, "hp:pos"), floats = at(pos, "treatAsChar") === "0";
+  return {
+    kind: "img", ...file, w: side("width"), h: side("height"),
+    align: floats ? at(pos, "horzAlign") : align,
+    left: floats && at(pos, "horzAlign") === "LEFT" && /PARA|COLUMN/.test(at(pos, "horzRelTo")) ? Math.max(0, n(pos, "horzOffset") | 0) : 0,
+  };
 }
 
 export function readHwpx(bytes) {
@@ -315,6 +390,7 @@ function textRuns(r, ctx) {
     return [new Ref({ children: children(r.note.blocks, { ...ctx, headings: [], hi: 0 }, ctx.bodyW) })];
   }
   const base = {
+    superScript: r.sup || undefined, subScript: r.sub || undefined,
     bold: r.bold || undefined, italics: r.italic || undefined, strike: r.strike || undefined,
     underline: r.underline ? {} : undefined, color: r.color || "000000",
     size: r.size ? Math.round(r.size * 2) : undefined,
@@ -362,7 +438,7 @@ function paragraph(b, ctx) {
     heading: level ? HEADINGS[Math.min(6, level)] : undefined,
     pageBreakBefore: b.pageBreak || undefined,
     run: markRun(b.mark),
-    children: b.runs.flatMap((r) => textRuns(r, ctx)),
+    children: [...(b.back ? [b.back] : []), ...b.runs.flatMap((r) => textRuns(r, ctx))],
   });
 }
 
@@ -382,6 +458,21 @@ function table(t, ctx, maxW) {
     height: t.rowH[r] ? { value: Math.round(t.rowH[r] * TW), rule: exact[r] ? HeightRule.EXACT : HeightRule.ATLEAST } : undefined,
     children: cells.sort((a, b) => a.col - b.col).map((c) => {
       const w = widths.slice(c.col, c.col + c.colSpan).reduce((a, b) => a + b, 0);
+      if (c.back) { // behind the text, measured from the cell
+        const emu = (x) => Math.round(x * 127), px = (x) => Math.max(1, Math.round(x / 75));
+        const back = new ImageRun({
+          type: c.back.type, data: c.back.data, transformation: { width: px(c.back.w), height: px(c.back.h) },
+          floating: {
+            behindDocument: true, layoutInCell: true, allowOverlap: true,
+            horizontalPosition: { relative: HorizontalPositionRelativeFrom.COLUMN, offset: emu(c.back.x - (c.margin || t.margin || { left: 0 }).left / TW) },
+            verticalPosition: { relative: VerticalPositionRelativeFrom.PARAGRAPH, offset: emu(c.back.y) },
+          },
+        });
+        // Word measures from the paragraph, so the picture needs one at the top of the cell
+        const only = c.blocks.every((b) => b.kind === "p" && !b.runs.length) && c.blocks[0];
+        if (only) { c.blocks = [{ ...only, back }]; c.vAlign = "TOP"; }
+        else if (c.blocks[0]?.kind === "p") c.blocks[0].back = back;
+      }
       const inner = children(c.blocks, ctx, Math.max(w - 200, 600));
       return new TableCell({
         children: inner.length && !(inner[inner.length - 1] instanceof Table) ? inner : [...inner, spacer()],
@@ -407,7 +498,7 @@ function image(b, maxW) {
   let w = b.w / 75 || 300, h = b.h / 75 || 200;
   const maxPx = maxW / 15;
   if (w > maxPx) { h *= maxPx / w; w = maxPx; }
-  return new Paragraph({ children: [new ImageRun({ type: b.type, data: b.data, transformation: { width: Math.round(w), height: Math.round(h) } })] });
+  return new Paragraph({ alignment: ALIGN[b.align], indent: b.left ? { left: Math.max(0, Math.min(Math.round(b.left * TW), maxW - Math.round(w * 15))) } : undefined, children: [new ImageRun({ type: b.type, data: b.data, transformation: { width: Math.round(w), height: Math.round(h) } })] });
 }
 
 // Word needs a paragraph after a table at the end of a cell and between two tables;

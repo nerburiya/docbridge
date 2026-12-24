@@ -5,7 +5,7 @@
 import { parse, convertToHwpx, markdownToHwpx, diffBlocks, VERSION } from "kordoc";
 import { blocksToDocx } from "./convert/docx-writer.js";
 import { docxToHwpx, applyDocxRuns } from "./convert/docx-to-hwpx.js";
-import { hwpxToDocx } from "./convert/hwpx-to-docx.js";
+import { hwpxToDocx, plainGlyphs } from "./convert/hwpx-to-docx.js";
 
 const MIME = {
   hwp: "application/x-hwp",
@@ -131,7 +131,7 @@ async function open(name, bytes) {
 const MARKER = /^\s*([-*•·▪◦○●■□※\ue000-\uf8ff]|\d+[.)]|[가-하][.)]|[①-⑳])\s+/;
 function lines(blocks, top, out = []) {
   const put = (t, i) => {
-    t = (t || "").replace(/\\\$/g, "$").replace(MARKER, "").trim();
+    t = plainGlyphs(t || "").replace(/\\\$/g, "$").replace(/<\/?su[bp]>/g, "").replace(MARKER, "").trim(); // kordoc writes <sup> from HWP 5 only
     if (t) out.push({ e: { type: "paragraph", text: t }, i });
   };
   blocks.forEach((b, k) => {
