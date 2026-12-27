@@ -112,3 +112,12 @@ main { flex: 1; width: 100%; max-width: 1400px; margin: 0 auto; padding: 0 20px 
   .paper { padding: 20px; max-height: none; }
   .stats { margin-left: 0; }
 }
+
+/* Pages drawn for printing; without them the screen itself is printed */
+#sheets { display: none; }
+@media print {
+  #sheets:not(:empty) { display: block; }
+  #sheets:not(:empty) ~ * { display: none !important; }
+  :root:has(#sheets:not(:empty)), body:has(#sheets:not(:empty)) { display: block; background: none; min-height: 0; }
+  #sheets img { display: block; break-after: page; }
+}

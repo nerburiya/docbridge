@@ -19,6 +19,7 @@
 
 - **HWP로 저장**: HWP 탭에서 "HWP 파일 만들기"를 누르면 HWPX와 같은 내용의 HWP 파일을 만듭니다. "쪽 모양 보기"와 같은 12MB를 씁니다.
 - **쪽 모양 보기**: HWP · HWPX 탭에서 "쪽 모양"을 누르면 쪽 배치와 글꼴까지 그려 보여 줍니다. 처음 누를 때 한 번 약 12MB를 내려받습니다.
+- **인쇄 · PDF 저장**: HWP · HWPX 탭에서 쪽 모양 그대로 인쇄합니다. 인쇄 창에서 대상을 "PDF로 저장"으로 고르면 글자를 검색할 수 있는 PDF가 됩니다. DOCX는 HWPX 탭에서 합니다.
 
 기본 미리보기는 문서 구조(글 · 표 · 목록 · 그림) 기준입니다. DOCX의 쪽 배치는 Word에서 확인하세요.
 
@@ -42,7 +43,7 @@ npm test         # 헤드리스 Chrome으로 전체 흐름 시험 (빌드 후 �
 2. 저장소의 **Settings → Pages → Build and deployment → Source**를 **GitHub Actions**로 바꿉니다.
 3. `main`에 푸시하면 `.github/workflows/pages.yml`이 빌드해서 배포합니다. 주소는 `https://<계정>.github.io/<저장소>/`입니다.
 
-배포 결과물은 약 42MB입니다(rhwp WASM 30MB, 오픈소스 고지 5MB, kordoc 7MB). 처음 열 때 받는 양은 압축해서 약 2MB이고, rhwp는 "쪽 모양"을 누를 때만 받습니다. GitHub Pages 한도(사이트 1GB, 월 대역폭 100GB 소프트 한도) 안에 넉넉히 들어갑니다.
+배포 결과물은 약 42MB입니다(rhwp WASM 30MB, 오픈소스 고지 5MB, kordoc 7MB). 처음 열 때 받는 양은 압축해서 약 2MB이고, rhwp는 "쪽 모양", "인쇄 · PDF 저장", "HWP 파일 만들기"를 누를 때만 받습니다. GitHub Pages 한도(사이트 1GB, 월 대역폭 100GB 소프트 한도) 안에 넉넉히 들어갑니다.
 GitHub Pages는 상업용 서비스 운영에는 쓸 수 없으니, 유료화할 계획이면 다른 정적 호스팅으로 옮기세요.
 
 ## 폴더 구조

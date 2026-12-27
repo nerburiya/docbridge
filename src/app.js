@@ -104,6 +104,42 @@ async function showPages(el, tab) {
 
 for (const view of ["blocks", "pages"]) $(`view-${view}`).addEventListener("click", () => { state.view = view; showSingle(); });
 
+// ---- PDF: the browser prints the pages ------------------------------------------
+$("print").addEventListener("click", async () => {
+  const tab = tabByKey(state.active), run = pagesRun, sheets = $("sheets");
+  const mine = pagesWorker ??= connect("./pages-worker.js");
+  const urls = [], clear = () => { sheets.replaceChildren(); urls.forEach(URL.revokeObjectURL); };
+  const say = (at) => busy(true, `쪽을 그리는 중… ${at} 인쇄 창이 열리면 대상을 "PDF로 저장"으로 고르세요.`);
+  say("처음 한 번은 약 12MB를 내려받습니다.");
+  try {
+    const pages = await mine.call("open", { bytes: tab.bytes });
+    const sizes = [...new Set(pages.map((p) => `${p.width}px ${p.height}px`))];
+    const style = document.createElement("style");
+    style.textContent = sizes.map((s, i) => `@page s${i} { size: ${s}; margin: 0 }`).join("\n");
+    sheets.append(style);
+    for (const [i, p] of pages.entries()) {
+      say(`${i + 1}/${pages.length}쪽.`);
+      // rhwp draws bold letters twice, filled and outlined; a PDF would hold their text twice
+      const svg = (await mine.call("page", { i })).replace(/(<text[^>]* fill="([^"]*)") stroke="\2" stroke-width="[^"]*"/g, '$1 font-weight="bold"');
+      if (run !== pagesRun) return clear(); // another document or tab meanwhile
+      const img = new Image();
+      urls.push(img.src = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" })));
+      img.style.cssText = `page: s${sizes.indexOf(`${p.width}px ${p.height}px`)}; width: ${p.width}px; height: ${p.height}px`;
+      sheets.append(img);
+      await img.decode();
+    }
+  } catch (e) {
+    clear();
+    dropPagesWorker(mine);
+    if (run === pagesRun) showSingle(); // the page view may have used the same worker
+    return toast(`PDF로 저장할 쪽을 그리지 못했습니다: ${e.message}`);
+  } finally { busy(false); }
+  const title = document.title;
+  document.title = state.doc.base; // the file name the browser suggests
+  addEventListener("afterprint", () => { document.title = title; clear(); }, { once: true });
+  print();
+});
+
 // ---- HWP file (rhwp) -----------------------------------------------------------
 function askHwp(el, tab) {
   el.innerHTML = (tab.failed ? `<p class="error">HWP 파일을 만들지 못했습니다: ${esc(tab.failed)}</p>` : "")
@@ -195,7 +231,7 @@ function showSingle() {
   if (tab.ext === "docx") bits.push("쪽 모양은 Word에서 확인하세요");
   const pages = state.view === "pages" && hasPages(tab);
   if (pages && !tab.original) bits.push("한글에서 연 쪽 나눔과 조금 다를 수 있습니다");
-  $("views").hidden = !hasPages(tab);
+  $("views").hidden = $("print").hidden = !hasPages(tab);
   $("view-blocks").classList.toggle("on", !pages);
   $("view-pages").classList.toggle("on", pages);
   $("tabnote").textContent = bits.join(" · ");

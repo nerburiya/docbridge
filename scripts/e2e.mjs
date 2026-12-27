@@ -186,6 +186,16 @@ for (const sample of samples) {
       }
       if (shots) await page.screenshot({ path: path.join(out, `${sample}-${t.key}-pages.png`) });
       await page.click("#view-blocks");
+      // PDF: the browser prints every page at its own size, with letters (not a picture of them)
+      if (t.key === "original" || sample === "sections.docx") {
+        await page.evaluate(() => { window.print = () => { window.asked = document.title; }; window.asked = null; });
+        await page.click("#print");
+        const name = await page.waitForFunction(() => window.asked, { timeout: 60000 }).then((h) => h.jsonValue(), () => null);
+        const pdf = Buffer.from(await page.pdf({ preferCSSPageSize: true })).toString("latin1");
+        const boxes = [...pdf.matchAll(/\/MediaBox \[0 0 ([\d.]+) ([\d.]+)\]/g)], wide = boxes.filter((m) => +m[1] > +m[2]).length;
+        const left = await page.evaluate(() => { dispatchEvent(new Event("afterprint")); return document.getElementById("sheets").childNodes.length; });
+        check(name === sample.replace(/\.\w+$/, "") && boxes.length === p.n && wide > 0 === p.wide >= 0 && pdf.includes("/ToUnicode") && !left, `tab ${t.label}: PDF "${name}", ${boxes.length} pages, ${wide} wide`);
+      }
     }
     if (t.key !== "original") {
       const saved = async () => (await readdir(dl)).filter((f) => !/\.(crdownload|tmp)$/.test(f)).length;
@@ -487,6 +497,22 @@ for (const sample of samples) {
     if (f.endsWith(".md")) check(bytes.length > 0, `download ${f}: ${bytes.length} bytes`);
   }
   await page.click("#mode-single");
+}
+
+// Page drawings: 6️⃣ in one text, or the digit and its frame come out side by side; bold letters once in what is printed
+{
+  const file = path.join(out, "이모지.docx");
+  await writeFile(file, zipSync({ "word/document.xml": strToU8("<w:document><w:body><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>6\ufe0f\u20e3 교시</w:t></w:r></w:p></w:body></w:document>") }));
+  await (await page.$("#file")).uploadFile(file);
+  await page.waitForFunction(() => document.getElementById("docname").textContent === "이모지.docx" && document.getElementById("busy").hidden, { timeout: 60000 });
+  await page.click('#tabs [data-key="hwpx"]');
+  await page.evaluate(() => { window.print = () => { window.asked = document.title; }; window.asked = null; });
+  await page.click("#print");
+  await page.waitForFunction(() => window.asked, { timeout: 60000 }).catch(() => {});
+  const svg = await page.evaluate(async () => { const img = document.querySelector("#sheets img"); return img ? (await fetch(img.src)).text() : ""; });
+  await page.evaluate(() => dispatchEvent(new Event("afterprint")));
+  check(svg.includes(">6\u20e3</text>"), "page drawing keeps a boxed digit together");
+  check(svg.includes('font-weight="bold">6\u20e3<') && !/<text[^>]* stroke=/.test(svg), "printed bold letters are drawn once");
 }
 
 check(errors.length === 0, `no page errors${errors.length ? ": " + errors.join(" | ") : ""}`);
