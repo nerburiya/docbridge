@@ -10,7 +10,7 @@
 // lists (marker as text), tables (column widths, row heights, merges, vertical
 // alignment, borders and shading from the table, its style and the cells, nested
 // tables), paragraph borders and background, text boxes, pictures (inline and floating, size, crop) and page
-// size/orientation/margins, headers/footers with page numbers, footnotes and endnotes.
+// size/orientation/margins per section, headers/footers with page numbers, footnotes and endnotes.
 // Not yet: charts and shapes without text (counted, reported as a warning), a separate
 // first-page header.
 
@@ -574,7 +574,8 @@ function readPara(p, ctx) {
   // a paragraph with nothing but a page break stays on the page before it
   if (para.pageBreak && !para.runs.length && !pp.pageBreak) { para.pageBreak = false; para.breakAfter = true; }
   // the last paragraph of a section: the next section starts a page
-  if (ctx.newPage.has(kid(pPr, "w:sectPr"))) para.breakAfter = para.sectionEnd = true;
+  para.sect = kid(pPr, "w:sectPr");
+  if (ctx.newPage?.has(para.sect)) para.breakAfter = para.sectionEnd = true;
   // Hangul measures a floating picture from the line it is anchored in, Word from the paragraph's top
   const atTop = (r) => r.img?.anchor?.v.rel === "PARA" && !r.img.anchor.byLine;
   para.runs = [...para.runs.filter(atTop), ...para.runs.filter((r) => !atTop(r))];
@@ -690,11 +691,10 @@ function readBody(el, ctx) {
 
 const filled = (blocks) => blocks.some((b) => (b.kind === "tbl" ? b.rows.some((r) => r.cells.some((c) => filled(c.blocks))) : b.runs.some((r) => r.text.trim() || r.img || r.field)));
 
-// Headers and footers. A section without its own keeps the previous section's.
-function readStories(body, ctx, part, evenOdd) {
-  const sects = find(body, "w:sectPr");
-  const refs = {}, warnings = [], hf = [], hide = {};
-  let changes = false;
+// The sections in order: page setup, headers and footers (a section without its own keeps the
+// previous section's), and how it starts
+function readSections(sects, ctx, part, evenOdd) {
+  const refs = {}, warnings = new Set();
   const read = (kind, type) => {
     const file = refs[kind + type], xml = file && part(file);
     if (!xml) return [];
@@ -704,29 +704,37 @@ function readStories(body, ctx, part, evenOdd) {
     ctx.rels = outer;
     return filled(blocks) ? blocks : [];
   };
-  for (const s of sects) for (const kind of ["header", "footer"]) for (const r of kids(s, `w:${kind}Reference`)) {
-    const key = kind + r.attrs["w:type"], file = ctx.rels.get(r.attrs["r:id"]);
-    const old = refs[key] && part(refs[key]), now = file && part(file);
-    if (old && now && r.attrs["w:type"] !== "first" && textIn(old) !== textIn(now)) changes = true;
-    refs[key] = file;
-  }
-  const titlePg = on(kid(sects[0], "w:titlePg"));
-  let firstLost = false;
-  for (const kind of ["header", "footer"]) {
-    const main = read(kind, "default"), even = evenOdd ? read(kind, "even") : [];
-    if (main.length) hf.push({ kind, page: evenOdd ? "ODD" : "BOTH", blocks: main });
-    if (even.length) hf.push({ kind, page: "EVEN", blocks: even });
-    if (titlePg) {
-      const first = read(kind, "first");
-      if (!first.length) hide[kind] = true;
-      else if (plainText(first) !== plainText(main)) firstLost = true;
+  const list = sects.map((el) => {
+    const sz = kid(el, "w:pgSz"), mar = kid(el, "w:pgMar"), pg = kid(el, "w:pgNumType"), titlePg = !!on(kid(el, "w:titlePg"));
+    const page = {
+      w: num(sz, "w:w") ?? 11906, h: num(sz, "w:h") ?? 16838, landscape: sz?.attrs["w:orient"] === "landscape",
+      top: num(mar, "w:top") ?? 1440, bottom: num(mar, "w:bottom") ?? 1440, left: num(mar, "w:left") ?? 1440, right: num(mar, "w:right") ?? 1440,
+      header: num(mar, "w:header") ?? 720, footer: num(mar, "w:footer") ?? 720, gutter: num(mar, "w:gutter") ?? 0,
+    };
+    const hf = [], hide = {};
+    for (const kind of ["header", "footer"]) {
+      for (const r of kids(el, `w:${kind}Reference`)) refs[kind + r.attrs["w:type"]] = ctx.rels.get(r.attrs["r:id"]);
+      const main = read(kind, "default"), even = evenOdd ? read(kind, "even") : [];
+      if (main.length) hf.push({ kind, page: evenOdd ? "ODD" : "BOTH", blocks: main });
+      if (even.length) hf.push({ kind, page: "EVEN", blocks: even });
+      if (titlePg) {
+        const first = read(kind, "first");
+        if (!first.length) hide[kind] = true;
+        else if (plainText(first) !== plainText(main)) warnings.add("첫 쪽 전용 머리말·꼬리말은 한글에 같은 기능이 없어 옮기지 않았습니다.");
+      }
     }
-  }
-  if (changes) warnings.push("구역마다 다른 머리말·꼬리말은 마지막 구역 것만 옮겼습니다.");
-  if (firstLost) warnings.push("첫 쪽 전용 머리말·꼬리말은 한글에 같은 기능이 없어 옮기지 않았습니다.");
-  return { hf, hide, warnings };
+    const start = num(pg, "w:start"), format = pg?.attrs["w:fmt"];
+    return { page, titlePg, hf, hide, start, format, inPage: /^(continuous|nextColumn)$/.test(val(kid(el, "w:type")) || ""), key: JSON.stringify([page, titlePg, format, refs]) };
+  });
+  list.forEach((s, i) => {
+    const before = list[i - 1], sameSize = s.page.w === before?.page.w && s.page.h === before?.page.h;
+    s.newPage = i > 0 && !(s.inPage && sameSize); // Word cannot change the paper within a page
+    // what needs a section of its own in Hangul; the rest is at most a page break.
+    // ponytail: a section that starts within a page keeps the setup of the one above it
+    s.own = i === 0 || (s.newPage && (s.start != null || s.titlePg || s.key !== before.key));
+  });
+  return { list, warnings: [...warnings] };
 }
-const textIn = (xml) => find(parseXml(xml), "w:t").map((t) => t.kids.join("")).join("");
 
 export function readDocx(bytes) {
   const z = unzipSync(bytes);
@@ -754,22 +762,23 @@ export function readDocx(bytes) {
   if (!body) throw new Error("DOCX 본문(word/document.xml)을 찾을 수 없습니다");
   const settings = part("word/settings.xml");
   ctx.mode = +/w:name="compatibilityMode"[^>]*w:val="(\d+)"/.exec(settings || "")?.[1] || 12;
-  const sect = kid(body, "w:sectPr");
-  // how a section starts is written at its own end, so look at the one after
-  const sects = find(body, "w:sectPr");
-  ctx.newPage = new Set(sects.filter((_, i) => sects[i + 1] && !/^(continuous|nextColumn)$/.test(val(kid(sects[i + 1], "w:type")) || "")));
-  const sz = kid(sect, "w:pgSz"), mar = kid(sect, "w:pgMar");
-  const page = {
-    w: num(sz, "w:w") ?? 11906, h: num(sz, "w:h") ?? 16838, landscape: sz?.attrs["w:orient"] === "landscape",
-    top: num(mar, "w:top") ?? 1440, bottom: num(mar, "w:bottom") ?? 1440, left: num(mar, "w:left") ?? 1440, right: num(mar, "w:right") ?? 1440,
-    header: num(mar, "w:header") ?? 720, footer: num(mar, "w:footer") ?? 720, gutter: num(mar, "w:gutter") ?? 0,
-  };
-  const blocks = readBody(body, ctx);
+  // each section is described at its end: in its last paragraph, the last one in the body
+  const sects = [...find(body, "w:pPr").map((p) => kid(p, "w:sectPr")).filter(Boolean), kid(body, "w:sectPr")];
   const evenOdd = !!on(kid(settings && kid(parseXml(settings), "w:settings"), "w:evenAndOddHeaders"));
-  const stories = readStories(body, ctx, part, evenOdd);
+  const { list, warnings } = readSections(sects, ctx, part, evenOdd);
+  ctx.newPage = new Set(sects.filter((_, i) => list[i + 1]?.newPage));
+  const blocks = readBody(body, ctx);
+  const sections = [];
+  let at = 0;
+  const open = (s) => { if (s.own) sections.push({ ...s, blocks: [] }); };
+  open(list[0]);
+  for (const b of blocks) {
+    sections.at(-1).blocks.push(b);
+    if (b.sect && list[at + 1]) open(list[++at]);
+  }
+  for (const s of sections) if (s.blocks[0]) s.blocks[0].pageBreak = false; // the section itself starts the page
   const tabStep = num(kid(settings && kid(parseXml(settings), "w:settings"), "w:defaultTabStop"), "w:val") || 720;
-  const start = num(kid(find(body, "w:sectPr")[0], "w:pgNumType"), "w:start");
-  return { page, blocks, ...stories, start, tabStep, skipped: ctx.skipped, rotated: ctx.rotated, file: (n) => z[n] };
+  return { sections, blocks, warnings, tabStep, skipped: ctx.skipped, rotated: ctx.rotated, file: (n) => z[n] };
 }
 
 // ---------- HWPX writing ----------
@@ -944,7 +953,7 @@ class Header {
 
 // Pictures used by the body: one BinData part per media file
 class Pictures {
-  constructor(maxH) { this.maxH = maxH; this.items = new Map(); this.seq = 0; }
+  constructor() { this.maxH = 0; this.items = new Map(); this.seq = 0; }
   write(img, maxW, head) {
     if (!img.blocks && !this.items.has(img.file)) this.items.set(img.file, { id: `image${this.items.size + 1}`, ext: img.file.split(".").pop().toLowerCase() });
     const id = this.items.get(img.file)?.id;
@@ -989,12 +998,12 @@ class Pictures {
   }
 }
 
-const autoNum = (num, type, suffix = "") => `<hp:autoNum num="${num}" numType="${type}"><hp:autoNumFormat type="DIGIT" userChar="" prefixChar="" suffixChar="${suffix}" supscript="0"/></hp:autoNum>`;
+const autoNum = (num, type, suffix = "", format = "DIGIT") => `<hp:autoNum num="${num}" numType="${type}"><hp:autoNumFormat type="${format}" userChar="" prefixChar="" suffixChar="${suffix}" supscript="0"/></hp:autoNum>`;
 const subList = (body, more = 'vertAlign="TOP" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0"') =>
   `<hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" ${more} hasTextRef="0" hasNumRef="0">${body}</hp:subList>`;
 
 function writeCtrl(r, head, w) {
-  if (r.field) return autoNum(1, r.field);
+  if (r.field) return autoNum(1, r.field, "", r.field === "PAGE" ? head.pageFmt : "DIGIT");
   if (r.noteMark) return autoNum(r.noteMark.number, r.noteMark.end ? "ENDNOTE" : "FOOTNOTE", ")");
   const { end, number, blocks } = r.note, tag = end ? "hp:endNote" : "hp:footNote";
   return `<${tag} number="${number}" suffixChar="41" instId="${3000000 + number * 2 + (end ? 1 : 0)}">${subList(writeBlocks(blocks, head, w))}</${tag}>`;
@@ -1078,56 +1087,78 @@ function plainText(blocks) {
     : b.rows.map((r) => r.cells.map((c) => plainText(c.blocks)).join("\t")).join("\n"))).join("\n");
 }
 
+const emptyPara = () => ({ kind: "p", pp: {}, runs: [], heading: 0, empty: { props: {} } });
+const PAGE_FMT = { decimalEnclosedCircle: "CIRCLED_DIGIT", ganada: "HANGUL_SYLLABLE", chosung: "HANGUL_JAMO", upperLetter: "LATIN_CAPITAL", lowerLetter: "LATIN_SMALL", upperRoman: "ROMAN_CAPITAL", lowerRoman: "ROMAN_SMALL" };
+
+function writeSection(s, skeleton, head, carried) {
+  const p = { ...s.page };
+  // A header or footer taller than its margin pushes the body away in Word and runs into it in Hangul.
+  // A negative margin in Word means: do not push
+  for (const [side, kind] of [["top", "header"], ["bottom", "footer"]]) {
+    const tall = Math.max(0, ...s.hf.filter((h) => h.kind === kind).map((h) => p[kind] + storyHeight(h.blocks)));
+    p[side] = p[side] < 0 ? -p[side] : Math.round(Math.max(p[side], tall));
+  }
+  const [pw, ph] = p.landscape ? [Math.min(p.w, p.h), Math.max(p.w, p.h)] : [p.w, p.h];
+  // Hangul's body starts at top + header: "top" is paper to header, "header" is header to body
+  const top = Math.min(p.header, p.top), bottom = Math.min(p.footer, p.bottom);
+  let secPr = skeleton
+    .replace(/<hp:pagePr [^>]*>/, `<hp:pagePr landscape="${p.landscape ? "NARROWLY" : "WIDELY"}" width="${pw * HU}" height="${ph * HU}" gutterType="LEFT_ONLY">`)
+    .replace(/<hp:margin [^>]*\/>/, `<hp:margin header="${(p.top - top) * HU}" footer="${(p.bottom - bottom) * HU}" gutter="${p.gutter * HU}" left="${p.left * HU}" right="${p.right * HU}" top="${top * HU}" bottom="${bottom * HU}"/>`);
+  const bodyW = (p.w - p.left - p.right) * HU;
+  head.pics.maxH = (p.h - p.top - p.bottom) * HU;
+  head.pageFmt = PAGE_FMT[s.format] || "DIGIT";
+  const flag = (x, name) => x.replace(new RegExp(`${name}="0"`), `${name}="1"`);
+  if (s.hide.header) secPr = flag(secPr, "hideFirstHeader");
+  if (s.hide.footer) secPr = flag(secPr, "hideFirstFooter");
+  if (s.start) secPr = secPr.replace(/(<hp:startNum [^>]*?page=")\d+/, (_, a) => a + s.start);
+  // Hangul carries the previous section's headers on, an empty one stops that
+  const id = (h) => `${h.kind} ${h.page}`, own = new Set(s.hf.map(id));
+  const blank = [...carried].filter((k) => !own.has(k)).map((k) => ({ kind: k.split(" ")[0], page: k.split(" ")[1], blocks: [emptyPara()] }));
+  own.forEach((k) => carried.add(k)); blank.forEach((h) => carried.delete(id(h)));
+  [...s.hf, ...blank].forEach(({ kind, page, blocks: story }, i) => {
+    const area = (kind === "header" ? p.top - top : p.bottom - bottom) * HU;
+    const box = `vertAlign="${kind === "header" ? "TOP" : "BOTTOM"}" linkListIDRef="0" linkListNextIDRef="0" textWidth="${bodyW}" textHeight="${area}"`;
+    secPr += `<hp:ctrl><hp:${kind} id="${i + 1}" applyPageType="${page}">${subList(writeBlocks(story, head, bodyW), box)}</hp:${kind}></hp:ctrl>`;
+  });
+  return writeBlocks(s.blocks.length ? s.blocks : [emptyPara()], head, bodyW, secPr);
+}
+
 export async function docxToHwpx(bytes) {
   const doc = readDocx(bytes);
   const z = unzipSync(new Uint8Array(await markdownToHwpx("x")));
   const head = new Header(strFromU8(z["Contents/header.xml"]));
   const sec = strFromU8(z["Contents/section0.xml"]);
 
-  const p = doc.page;
-  // A header or footer taller than its margin pushes the body away in Word and runs into it in Hangul.
-  // A negative margin in Word means: do not push
-  for (const [side, kind] of [["top", "header"], ["bottom", "footer"]]) {
-    const tall = Math.max(0, ...doc.hf.filter((h) => h.kind === kind).map((h) => p[kind] + storyHeight(h.blocks)));
-    p[side] = p[side] < 0 ? -p[side] : Math.round(Math.max(p[side], tall));
-  }
-  const [pw, ph] = p.landscape ? [Math.min(p.w, p.h), Math.max(p.w, p.h)] : [p.w, p.h];
-  // Hangul's body starts at top + header: "top" is paper to header, "header" is header to body
-  const top = Math.min(p.header, p.top), bottom = Math.min(p.footer, p.bottom);
-  let secPr = /<hp:secPr[\s\S]*?<\/hp:secPr>(?:<hp:ctrl>[\s\S]*?<\/hp:ctrl>)?/.exec(sec)[0]
-    .replace(/ tabStop="\d+"/, ` tabStop="${doc.tabStep * HU * 2}" tabStopVal="${doc.tabStep * HU}" tabStopUnit="HWPUNIT"`)
-    .replace(/<hp:pagePr [^>]*>/, `<hp:pagePr landscape="${p.landscape ? "NARROWLY" : "WIDELY"}" width="${pw * HU}" height="${ph * HU}" gutterType="LEFT_ONLY">`)
-    .replace(/<hp:margin [^>]*\/>/, `<hp:margin header="${(p.top - top) * HU}" footer="${(p.bottom - bottom) * HU}" gutter="${p.gutter * HU}" left="${p.left * HU}" right="${p.right * HU}" top="${top * HU}" bottom="${bottom * HU}"/>`);
-  const blocks = doc.blocks.length ? doc.blocks : [{ kind: "p", pp: {}, runs: [], empty: { props: {} } }];
-  const bodyW = (p.w - p.left - p.right) * HU;
-  head.pics = new Pictures((p.h - p.top - p.bottom) * HU);
-  const flag = (s, name) => s.replace(new RegExp(`${name}="0"`), `${name}="1"`);
-  if (doc.hide.header) secPr = flag(secPr, "hideFirstHeader");
-  if (doc.hide.footer) secPr = flag(secPr, "hideFirstFooter");
-  if (doc.start) secPr = secPr.replace(/(<hp:startNum [^>]*?page=")\d+/, (_, a) => a + doc.start);
-  doc.hf.forEach(({ kind, page, blocks: story }, i) => {
-    const area = (kind === "header" ? p.top - top : p.bottom - bottom) * HU;
-    const box = `vertAlign="${kind === "header" ? "TOP" : "BOTTOM"}" linkListIDRef="0" linkListNextIDRef="0" textWidth="${bodyW}" textHeight="${area}"`;
-    secPr += `<hp:ctrl><hp:${kind} id="${i + 1}" applyPageType="${page}">${subList(writeBlocks(story, head, bodyW), box)}</hp:${kind}></hp:ctrl>`;
+  head.pics = new Pictures();
+  const skeleton = /<hp:secPr[\s\S]*?<\/hp:secPr>(?:<hp:ctrl>[\s\S]*?<\/hp:ctrl>)?/.exec(sec)[0]
+    .replace(/ tabStop="\d+"/, ` tabStop="${doc.tabStep * HU * 2}" tabStopVal="${doc.tabStep * HU}" tabStopUnit="HWPUNIT"`);
+  const carried = new Set(); // headers and footers Hangul would go on using
+  const files = doc.sections.map((s) => {
+    const body = writeSection(s, skeleton, head, carried);
+    return sec.replace(/(<hs:sec[^>]*>)[\s\S]*(<\/hs:sec>)/, (_, a, b) => `${a}${body}${b}`);
   });
-  const body = writeBlocks(blocks, head, bodyW, secPr);
-  const section = sec.replace(/(<hs:sec[^>]*>)[\s\S]*(<\/hs:sec>)/, (_, a, b) => `${a}${body}${b}`);
 
   let items = "";
   for (const [file, { id, ext }] of head.pics.items) {
     z[`BinData/${id}.${ext}`] = doc.file(file);
     items += `<opf:item id="${id}" href="BinData/${id}.${ext}" media-type="${PIC_MIME[ext]}" isEmbeded="1"/>`;
   }
-  z["Contents/content.hpf"] = strToU8(strFromU8(z["Contents/content.hpf"]).replace("</opf:manifest>", items + "</opf:manifest>"));
-  z["Contents/header.xml"] = strToU8(head.toString());
-  z["Contents/section0.xml"] = strToU8(section);
+  let spine = "";
+  files.forEach((xml, i) => {
+    z[`Contents/section${i}.xml`] = strToU8(xml);
+    if (!i) return; // the skeleton has the first
+    items += `<opf:item id="section${i}" href="Contents/section${i}.xml" media-type="application/xml"/>`;
+    spine += `<opf:itemref idref="section${i}" linear="yes"/>`;
+  });
+  z["Contents/content.hpf"] = strToU8(strFromU8(z["Contents/content.hpf"]).replace("</opf:manifest>", items + "</opf:manifest>").replace("</opf:spine>", spine + "</opf:spine>"));
+  z["Contents/header.xml"] = strToU8(head.toString().replace(/secCnt="\d+"/, `secCnt="${files.length}"`));
   if (z["Preview/PrvText.txt"]) z["Preview/PrvText.txt"] = strToU8(plainText(doc.blocks).slice(0, 1024));
-  const files = {};
-  for (const [name, data] of Object.entries(z)) if (!name.endsWith("/")) files[name] = name === "mimetype" ? [data, { level: 0 }] : data;
+  const parts = {};
+  for (const [name, data] of Object.entries(z)) if (!name.endsWith("/")) parts[name] = name === "mimetype" ? [data, { level: 0 }] : data;
   const warnings = [...doc.warnings];
   if (doc.skipped) warnings.push(`차트·도형 등 ${doc.skipped}개는 아직 HWPX로 옮기지 않습니다.`);
   if (doc.rotated) warnings.push(`그림 ${doc.rotated}개의 회전은 옮기지 않았습니다.`);
-  return { data: zipSync(files), warnings };
+  return { data: zipSync(parts), warnings };
 }
 
 // ---------- run-level formatting for kordoc's DOCX blocks ----------

@@ -128,7 +128,7 @@ for (const sample of samples) {
   if (sample === "objects.hwpx") check(/같음 11 달라짐 0 왼쪽만 1 오른쪽만 2/.test(stats), "compare differs only in the form field prompt and the caption");
   // pictures.hwpx: kordoc leaves out the three pictures in a table cell when it reads the DOCX
   else if (sample === "pictures.hwpx") check(/달라짐 0 왼쪽만 3 오른쪽만 0/.test(stats), "compare differs only in the pictures in a cell");
-  else if (!sample.endsWith(".docx") || ["notes.docx", "boxes.docx", "tabs.docx", "spacing.docx"].includes(sample)) check(/달라짐 0 왼쪽만 0 오른쪽만 0/.test(stats), "compare has no differences");
+  else if (!sample.endsWith(".docx") || ["notes.docx", "boxes.docx", "tabs.docx", "spacing.docx", "sections.docx"].includes(sample)) check(/달라짐 0 왼쪽만 0 오른쪽만 0/.test(stats), "compare has no differences");
   // DOCX original shows run-level formatting, so it lines up with its HWPX (sample.docx has one partly bold paragraph)
   if (sample.endsWith(".docx")) {
     const partBold = await page.$$eval("strong", (ss) => ss.some((s) => s.closest(".blk") && s.closest(".blk").innerText.trim().length > s.innerText.length + 5));
@@ -250,6 +250,20 @@ for (const sample of samples) {
           const got = ["왼쪽 머리말", "제1장", "부록", "내어쓰기", "금액"].map(stops);
           const want = ["22565 CENTER NONE, 45130 RIGHT NONE", "45130 RIGHT DASH", "20000 LEFT NONE", "5000 LEFT NONE", "30000 DECIMAL DOT"];
           check(JSON.stringify(got) === JSON.stringify(want) && /tabStopVal="4000"/.test(xml), `download ${f}: tab stops ${got.join(" / ")}`);
+        }
+        if (sample === "sections.docx") {
+          // what Word prints: cover, i-ii, 1-2 (nothing on the first; a continuous section joins), landscape 3, 4 without header
+          const names = Object.keys(z).filter((n) => /^Contents\/section\d+\.xml$/.test(n)).sort(), hpf = strFromU8(z["Contents/content.hpf"]);
+          const got = names.map((n) => {
+            const x = strFromU8(z[n]), story = (k) => new RegExp(`<hp:${k} [\\s\\S]*?</hp:${k}>`).exec(x)?.[0];
+            const h = story("header"), f = story("footer");
+            return [h ? /<hp:t>([^<]+)/.exec(h)?.[1] || "비움" : "-", f ? /numType="PAGE"><hp:autoNumFormat type="(\w+)"/.exec(f)[1] : "-", /<hp:startNum [^>]*?page="(\d+)"/.exec(x)[1],
+              /hideFirstHeader="1" hideFirstFooter="1"/.test(x) ? "첫쪽숨김" : "", /landscape="NARROWLY"/.test(x) ? "가로" : "세로", /<hp:p [^>]*>/.exec(x)[0].includes("pageBreak") ? "쪽나눔" : ""].filter(Boolean).join(" ");
+          });
+          const want = ["- - 0 세로", "앞부분 머리말 ROMAN_SMALL 1 세로", "본문 머리말 DIGIT 1 첫쪽숨김 세로", "본문 머리말 DIGIT 0 가로", "비움 DIGIT 0 세로"];
+          const listed = names.every((_, i) => hpf.includes(`id="section${i}"`) && hpf.includes(`idref="section${i}"`)) && strFromU8(z["Contents/header.xml"]).includes(`secCnt="${names.length}"`);
+          const table = /<hp:sz width="69790"/.test(strFromU8(z[names[3]])); // as wide as the landscape page allows
+          check(JSON.stringify(got) === JSON.stringify(want) && listed && table, `download ${f}: sections ${got.join(" / ")}, listed (${listed}), wide table (${table})`);
         }
         if (sample === "spacing.docx") {
           const head = strFromU8(z["Contents/header.xml"]);
