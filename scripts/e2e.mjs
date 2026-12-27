@@ -118,6 +118,21 @@ const check = (ok, msg) => { console.log(`${ok ? "  ok  " : "  FAIL"} ${msg}`); 
   check(got === "가 |6\u20e3| 나 |7\u20e3|⚠ 👍 👩💻" && emoji && caps, `emoji for Hangul: ${got}`);
 }
 
+// Word draws digits in the Korean font when the document's own language is Korean; a run's language does not count
+for (const [lang, want] of [["ko", "굴림,바탕"], ["en-US", "Arial,Arial"]]) {
+  const p = (ea) => `<w:p><w:r><w:rPr><w:rFonts w:eastAsia="${ea}"/><w:lang w:val="${lang === "ko" ? "en-US" : "ko"}"/></w:rPr><w:t>가 123</w:t></w:r></w:p>`;
+  const { data } = await docxToHwpx(zipSync({
+    "word/document.xml": strToU8(`<w:document><w:body><w:p><w:r><w:t>첫 문단</w:t></w:r></w:p>${p("굴림")}${p("Arial")}</w:body></w:document>`),
+    "word/styles.xml": strToU8(`<w:styles><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:lang w:val="${lang}" w:eastAsia="ko-KR"/></w:rPr></w:rPrDefault></w:docDefaults></w:styles>`),
+  }));
+  const z = unzipSync(data), head = strFromU8(z["Contents/header.xml"]);
+  const got = [...strFromU8(z["Contents/section0.xml"]).matchAll(/charPrIDRef="(\d+)"><hp:t>가 123/g)].map((m) => {
+    const id = new RegExp(`<hh:charPr id="${m[1]}"[^>]*><hh:fontRef hangul="\\d+" latin="(\\d+)"`).exec(head)[1];
+    return new RegExp(`<hh:font id="${id}" face="([^"]*)"`).exec(head)[1];
+  }).join();
+  check(got === want, `digits in a document whose language is ${lang}: ${got}`);
+}
+
 await page.goto(url);
 await page.waitForFunction(() => document.getElementById("ver").textContent.includes("kordoc"), { timeout: 60000 });
 
@@ -126,6 +141,7 @@ let pageView = false;
 { // the first screen: its button opens the file chooser, and nothing about a document shows yet
   const [chooser] = await Promise.all([page.waitForFileChooser({ timeout: 5000 }).catch(() => null), page.click(".pick")]);
   const early = await page.$$eval(".when-doc", (els) => els.filter((el) => el.offsetParent).length);
+  check(!served.some((u) => /pages-worker|\.wasm/.test(u)), "page view is not loaded before a file is opened");
   check(chooser && !early, `first screen: file chooser (${!!chooser}), ${early} document controls`);
   await chooser?.cancel();
 }
@@ -138,6 +154,14 @@ for (const sample of samples) {
   await (await page.$("#file")).uploadFile(path.join(root, "samples", sample));
   await page.waitForFunction((s) => document.getElementById("docname").textContent === s && document.getElementById("busy").hidden, { timeout: 60000 }, sample);
   await page.click("#mode-single");
+  if (!pageView) { // a file opens as pages; when they cannot be drawn it shows the structure, and the button tries again
+    pageView = true;
+    const back = await page.waitForFunction(() => !document.querySelector("#pane.pages") && document.querySelector("#pane .blk") && !document.getElementById("toast").hidden, { timeout: 60000 }).then(() => true, () => false);
+    await page.click("#view-pages");
+    const drawn = await page.waitForFunction(() => document.querySelector("#pane.pages img")?.naturalWidth > 0, { timeout: 60000 }).then(() => true, () => false);
+    check(back && drawn, `opens as pages: structure when the download fails (${back}), pages after another try (${drawn})`);
+  }
+  await page.click("#view-blocks");
 
   const tabs = await page.$$eval("#tabs .tab", (bs) => bs.map((b) => ({ key: b.dataset.key, label: b.textContent, err: !!b.querySelector(".err") })));
   check(tabs.length >= 3, `${tabs.length} tabs: ${tabs.map((t) => t.label).join(", ")}`);
@@ -166,23 +190,10 @@ for (const sample of samples) {
     }
     if (shots) await page.screenshot({ path: path.join(out, `${sample}-${t.key}.png`), fullPage: true });
     // page view: right number of pages, the first one really drawn, only near ones drawn
-    const hwp = /^hwpx?$/.test(t.key) || (t.key === "original" && !sample.endsWith(".docx"));
+    const hwp = /^hwpx?$/.test(t.key) || t.key === "original";
     check(await page.$eval("#views", (v) => !v.hidden) === hwp, `tab ${t.label}: page view ${hwp ? "offered" : "not offered"}`);
     check(await page.$eval("#print", (b) => !b.hidden), `tab ${t.label}: PDF offered`);
-    if (sample === "sample.docx" && t.key === "original") { // no pages of its own: those of the HWPX made from it
-      await page.evaluate(() => { window.print = () => { window.asked = document.querySelectorAll("#sheets img").length; }; window.asked = 0; });
-      await page.click("#print");
-      const n = await page.waitForFunction(() => window.asked, { timeout: 60000 }).then((h) => h.jsonValue(), () => 0);
-      await page.evaluate(() => dispatchEvent(new Event("afterprint")));
-      check(n === 1, `tab ${t.label}: PDF of ${n} page`);
-    }
     if (hwp) {
-      if (!pageView) {
-        check(!served.some((u) => /pages-worker|\.wasm/.test(u)), "page view is not loaded before it is asked for");
-        await page.click("#view-pages");
-        check(await page.waitForSelector("#pane .error", { timeout: 30000 }).then(() => true, () => false), "a failed download is reported, the next click tries again");
-        pageView = true;
-      }
       await page.click("#view-pages");
       await page.waitForFunction(() => document.querySelector("#pane .error") || document.querySelector("#pane img")?.naturalWidth, { timeout: 60000 });
       const p = await page.evaluate(async () => {
@@ -202,7 +213,7 @@ for (const sample of samples) {
       if (shots) await page.screenshot({ path: path.join(out, `${sample}-${t.key}-pages.png`) });
       await page.click("#view-blocks");
       // PDF: the browser prints every page at its own size, with letters (not a picture of them)
-      if (t.key === "original" || sample === "sections.docx") {
+      if (t.key === "original") {
         await page.evaluate(() => { window.print = () => { window.asked = document.title; }; window.asked = null; });
         await page.click("#print");
         const name = await page.waitForFunction(() => window.asked, { timeout: 60000 }).then((h) => h.jsonValue(), () => null);

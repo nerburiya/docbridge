@@ -66,7 +66,6 @@ function runProps(rPr, theme) {
     strike: on(kid(rPr, "w:strike")) ?? on(kid(rPr, "w:dstrike")),
     ratio: num(kid(rPr, "w:w"), "w:val"), // %
     spacing: num(kid(rPr, "w:spacing"), "w:val"), // twips
-    korean: val(kid(rPr, "w:lang")) && /^ko/i.test(val(kid(rPr, "w:lang"))), // the language of the Latin text
     size: num(kid(rPr, "w:sz"), "w:val") && num(kid(rPr, "w:sz"), "w:val") / 2, // pt
     fontH: f && (f.attrs["w:eastAsia"] || theme[f.attrs["w:eastAsiaTheme"]] || undefined),
     fontL: f && (f.attrs["w:ascii"] || theme[f.attrs["w:asciiTheme"]] || f.attrs["w:hAnsi"] || theme[f.attrs["w:hAnsiTheme"]] || undefined),
@@ -255,7 +254,9 @@ function readStyles(xml, theme) {
   if (!xml) return out;
   const root = kid(parseXml(xml), "w:styles");
   const dd = kid(root, "w:docDefaults");
-  out.defaults.r = runProps(kid(kid(dd, "w:rPrDefault"), "w:rPr"), theme);
+  const plain = kid(kid(dd, "w:rPrDefault"), "w:rPr");
+  out.defaults.r = runProps(plain, theme);
+  if (/^ko/i.test(val(kid(plain, "w:lang")) ?? "")) out.defaults.r.korean = true; // Word looks at the language of the Latin text only here
   out.defaults.p = paraProps(kid(kid(dd, "w:pPrDefault"), "w:pPr"));
   for (const s of kids(root, "w:style")) {
     const id = s.attrs["w:styleId"];
@@ -982,8 +983,9 @@ class Header {
     if (i < 0) { i = this.fonts.length; this.fonts.push(name); }
     return i;
   }
+  // In a document whose own language is Korean, Word draws Latin letters and digits in the Korean font too
   char(r) {
-    const h = this.font(r.fontH || DEFAULT_H), l = this.font(r.fontL || r.fontH || DEFAULT_H);
+    const h = this.font(r.fontH || DEFAULT_H), l = this.font(r.korean ? (look(LATIN, r.fontH) && !/^Arial Unicode/i.test(r.fontH) ? "바탕" : r.fontH || DEFAULT_H) : r.fontL || r.fontH || DEFAULT_H);
     const size = Math.round((r.size || 10) * 100);
     // Hangul counts letter spacing in % of the font size
     const ratio = Math.min(200, Math.max(50, r.ratio || 100)), spacing = Math.min(50, Math.max(-50, Math.round(((r.spacing || 0) * HU * 100) / size)));

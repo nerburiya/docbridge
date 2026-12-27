@@ -1,7 +1,7 @@
 import { blocksHtml } from "./render/blocks-html.js";
 
 const $ = (id) => document.getElementById(id);
-const state = { doc: null, active: "original", mode: "single", view: "blocks", urls: [], diff: null, diffCursor: -1 };
+const state = { doc: null, active: "original", mode: "single", view: "pages", urls: [], diff: null, diffCursor: -1 };
 
 // ---- worker RPC -------------------------------------------------------------
 function connect(file) {
@@ -64,14 +64,13 @@ async function showPages(el, tab) {
   const fail = (e) => {
     dropPagesWorker(mine);
     if (run !== pagesRun) return;
-    stopPages();
-    el.classList.remove("pages");
-    el.innerHTML = `<p class="error">쪽 모양을 그리지 못했습니다: ${esc(e.message)}</p>`;
+    state.view = "blocks"; // the structure needs no download
+    showSingle();
+    toast(`쪽 모양을 그리지 못해 구조로 보여 줍니다: ${e.message}`);
   };
-  el.innerHTML = `<p class="muted">쪽 모양을 준비하는 중… 처음 한 번은 약 12MB를 내려받습니다.</p>`;
+  el.innerHTML = `<p class="muted">쪽 모양을 준비하는 중… 처음 한 번은 약 12MB를 내려받습니다. 기다리는 동안 "구조"로 볼 수 있습니다.</p>`;
   let pages;
   try { pages = await mine.call("open", { bytes: tab.bytes }); } catch (e) { return fail(e); }
-  $("view-pages").textContent = "쪽 모양";
   if (run !== pagesRun) return;
   $("tabnote").textContent += ` · ${pages.length}쪽`;
   el.innerHTML = "";
@@ -107,6 +106,8 @@ for (const view of ["blocks", "pages"]) $(`view-${view}`).addEventListener("clic
 // ---- PDF: the browser prints the pages ------------------------------------------
 // Tabs without pages of their own print the first that has them: the original HWP/HWPX, or the HWPX made from a DOCX
 const printable = (tab) => (hasPages(tab) ? tab : state.doc.tabs.find(hasPages));
+// The same for looking, but only for an original: a DOCX made from HWP must not pass for the HWP it came from
+const viewable = (tab) => (hasPages(tab) || tab.original ? printable(tab) : undefined);
 $("print").addEventListener("click", async () => {
   const shown = tabByKey(state.active), tab = printable(shown), run = pagesRun, sheets = $("sheets");
   const mine = pagesWorker ??= connect("./pages-worker.js");
@@ -223,10 +224,10 @@ function showSingle() {
   else if (tab.key !== "md" && !tab.pending) bits.push("변환한 파일을 다시 읽은 결과");
   if (tab.note) bits.push(tab.note);
   if (tab.ms) bits.push(`${tab.ms}ms`);
-  if (tab.ext === "docx") bits.push("쪽 모양은 Word에서 확인하세요");
-  const pages = state.view === "pages" && hasPages(tab);
-  if (pages && !tab.original) bits.push("한글에서 연 쪽 나눔과 조금 다를 수 있습니다");
-  $("views").hidden = !hasPages(tab);
+  const paged = viewable(tab), pages = state.view === "pages" && !!paged;
+  if (tab.ext === "docx") bits.push(pages ? "HWPX로 바꾼 모양이라 Word와 조금 다를 수 있습니다" : paged ? "글꼴과 배치는 \"쪽 모양\"에서 보세요" : "쪽 모양은 Word에서 확인하세요");
+  else if (pages && !tab.original) bits.push("한글에서 연 쪽 나눔과 조금 다를 수 있습니다");
+  $("views").hidden = !paged;
   $("print").hidden = !printable(tab);
   $("view-blocks").classList.toggle("on", !pages);
   $("view-pages").classList.toggle("on", pages);
@@ -238,7 +239,7 @@ function showSingle() {
   w.hidden = !(tab.warnings && tab.warnings.length);
   w.innerHTML = (tab.warnings || []).slice(0, 8).map((x) => `<li>${esc(x)}</li>`).join("");
   $("pane").classList.toggle("pages", pages);
-  tab.pending ? askHwp($("pane"), tab) : pages ? showPages($("pane"), tab) : renderInto($("pane"), tab);
+  tab.pending ? askHwp($("pane"), tab) : pages ? showPages($("pane"), paged) : renderInto($("pane"), tab);
 }
 
 $("download").addEventListener("click", () => {

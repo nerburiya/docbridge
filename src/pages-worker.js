@@ -30,8 +30,11 @@ const commands = {
       return { width, height };
     });
   },
+  // Korean text whose font is missing: Word and Hangul take Batang, rhwp Malgun Gothic.
   // rhwp places every letter by itself; 6️⃣ needs its digit and frame in one text
-  page: ({ i }) => doc.renderPageSvg(i).replace(/(<text[^>]*?)(?: textLength="[^"]*" lengthAdjust="\w+")?>([0-9#*])<\/text>\s*<text[^>]*>\u20e3<\/text>/g, "$1>$2\u20e3</text>"),
+  page: ({ i }) => doc.renderPageSvg(i)
+    .replace(/(font-family="&apos;(?![^&]*(?:Gothic|Dotum|Gulim|HCR|Haansoft|Sans KR|Pretendard))[ -%'-~]+&apos;,)(?=&apos;Malgun Gothic&apos;)/gi, "$1&apos;Batang&apos;,&apos;바탕&apos;,")
+    .replace(/(<text[^>]*?)(?: textLength="[^"]*" lengthAdjust="\w+")?>([0-9#*])<\/text>\s*<text[^>]*>\u20e3<\/text>/g, "$1>$2\u20e3</text>"),
   async hwp({ bytes }) {
     await ready;
     const d = new HwpDocument(new Uint8Array(bytes));
