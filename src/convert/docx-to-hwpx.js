@@ -1282,6 +1282,9 @@ const FLAGS = ["bold", "italic", "underline", "strike"];
 const squash = (s) => (s || "").replace(/\\\$/g, "$").replace(/\s+/g, "");
 
 export function applyDocxRuns(bytes, blocks, images = []) {
+  // DOCX image blocks only name their file; the preview and the comparison need the data on the block, as in HWPX
+  const files = new Map(images.map((i) => [i.filename, i]));
+  for (const b of blocks) if (b.type === "image") b.imageData ??= files.get(b.text);
   const doc = readDocx(bytes);
   fillCells(doc, blocks, images);
   const paras = doc.blocks.filter((b) => b.kind === "p");

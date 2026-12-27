@@ -63,6 +63,8 @@ const check = (ok, msg) => { console.log(`${ok ? "  ok  " : "  FAIL"} ${msg}`); 
   const p = (text) => ({ type: "paragraph", text });
   const old = [["구분", "수량", "금액"], ["사과", "10", "1,000"], ["배", "20", "2,000"]];
   const now = (r, c, t) => old.map((row, i) => row.map((x, j) => (i === r && j === c ? t : x)));
+  const pic = (n) => ({ type: "image", text: "image_001.png", imageData: { data: new Uint8Array([n, 2, 3]), mimeType: "image/png" } });
+  const inCell = (n) => ({ type: "table", table: { rows: 1, cols: 1, cells: [[{ text: "![image](image_001.png)", colSpan: 1, rowSpan: 1, blocks: [pic(n)] }]] } });
   const cases = {
     "one value": [[p("앞"), table(old)], [p("앞"), table(now(2, 1, "25"))], "modified 1.2.1 1.2.1"],
     "another value": [[table(old)], [table(now(2, 2, "9,999"))], "modified 0.2.2 0.2.2"],
@@ -72,10 +74,14 @@ const check = (ok, msg) => { console.log(`${ok ? "  ok  " : "  FAIL"} ${msg}`); 
     "link in a table of contents": [[p("[2. 목적 3](#_Toc1)")], [p("2. 목적 3")], ""],
     "lost address": [[p("[누리집](http://a.kr)")], [p("누리집")], "removed 0 null, added null 0"],
     "caption": [[{ ...table(old), table: { ...table(old).table, caption: "<표 1> 매출" } }], [{ ...table(old), table: { ...table(old).table, caption: "<표 2> 매출" } }], "modified 0 0"],
+    "same pictures": [[pic(1), pic(2)], [pic(1), pic(2)], ""],
+    "replaced picture": [[p("앞"), pic(1), pic(2), pic(3)], [p("앞"), pic(1), pic(9), pic(3)], "modified 2 2"],
+    "removed picture": [[pic(1), pic(2), pic(3)], [pic(2), pic(3)], "removed 0 null"],
+    "replaced picture in a cell": [[inCell(1)], [inCell(9)], "modified 0.0.0 0.0.0"],
     "new table": [[p("앞"), p("뒤")], [p("앞"), table(old), p("뒤")], "added null 1"],
   };
   for (const [name, [a, b, want]] of Object.entries(cases)) {
-    const got = compareBlocks(a, b).pairs.filter((d) => d.type !== "unchanged").map((d) => `${d.type} ${d.a} ${d.b}`).join(", ");
+    const got = (await compareBlocks(a, b)).pairs.filter((d) => d.type !== "unchanged").map((d) => `${d.type} ${d.a} ${d.b}`).join(", ");
     check(got === want, `compare tables, ${name}: ${got}`);
   }
 }
@@ -206,7 +212,7 @@ for (const sample of samples) {
   }
 
   // Comparing with another file: a later version with one cell changed, and the same text in another format
-  if (sample === "tables.docx" || sample === "sections.docx") {
+  if (sample === "tables.docx" || sample === "sections.docx" || sample === "images.docx") {
     let file = path.join(dl, "sections.hwp"), want = "달라짐 0 왼쪽만 0 오른쪽만 0", cells = "";
     if (sample === "tables.docx") {
       const z = unzipSync(await readFile(path.join(root, "samples", sample)));
@@ -214,13 +220,20 @@ for (const sample of samples) {
       file = path.join(out, "수정본.docx"); want = "달라짐 1 왼쪽만 0 오른쪽만 0"; cells = "2-3|바뀐 값";
       await writeFile(file, zipSync(z));
     }
+    if (sample === "images.docx") { // one picture replaced, the others only stored as different files (bytes after the end)
+      const z = unzipSync(await readFile(path.join(root, "samples", sample)));
+      for (const n of Object.keys(z)) if (n.startsWith("word/media/")) z[n] = new Uint8Array([...z[n], 0, 0]);
+      z["word/media/image3.jpeg"] = z["word/media/image4.jpeg"];
+      file = path.join(out, "그림 수정본.docx"); want = "달라짐 1 왼쪽만 0 오른쪽만 0"; cells = "|";
+      await writeFile(file, zipSync(z));
+    }
     await page.$eval("#stats", (s) => { s.innerHTML = ""; });
     await (await page.$("#other")).uploadFile(file);
     await page.waitForFunction(() => document.querySelectorAll("#stats .chip").length === 4 && document.getElementById("busy").hidden, { timeout: 30000 });
     if (cells) {
       await page.click("#next");
-      const seen = await page.$$eval(".paper .focus", (es) => es.length === 2 && es.every((e) => { const r = e.getBoundingClientRect(), p = e.closest("article").getBoundingClientRect(); return /^T[DH]$/.test(e.tagName) && r.top >= p.top && r.top < p.bottom; }));
-      check(seen, "next difference: the changed cell is in view on both sides");
+      const seen = await page.$$eval(".paper .focus", (es) => es.length === 2 && es.every((e) => { const r = e.getBoundingClientRect(), p = e.closest("article").getBoundingClientRect(); return /^(T[DH]|DIV)$/.test(e.tagName) && r.top >= p.top && r.top < p.bottom; }));
+      check(seen, "next difference: the changed place is in view on both sides");
     }
     const got = await page.evaluate(() => ({ stats: document.getElementById("stats").innerText.replace(/\s+/g, " "), right: document.getElementById("right").selectedOptions[0].text, cells: [...document.querySelectorAll(".paper .modified")].map((e) => e.innerText.trim()).join("|") }));
     check(got.stats.includes(want) && got.right === path.basename(file) && got.cells === cells, `compare with ${got.right}: ${got.stats}, marked "${got.cells}"`);

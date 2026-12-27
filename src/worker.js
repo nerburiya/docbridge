@@ -36,9 +36,6 @@ async function reread(bytes) {
 
 // kordoc reads DOCX formatting per paragraph; put back per-run formatting
 function runsOrWarn(bytes, r) {
-  // DOCX image blocks only name their file; the preview needs the data on the block, as in HWPX
-  const images = new Map((r.images || []).map((i) => [i.filename, i]));
-  for (const b of r.blocks) if (b.type === "image") b.imageData ??= images.get(b.text);
   try { applyDocxRuns(bytes, r.blocks, r.images); } catch (e) {
     (r.warnings ||= []).push(`글자 단위 서식을 읽지 못했습니다: ${e?.message || e}`);
   }
@@ -141,10 +138,28 @@ async function addHwp({ doc, bytes, warnings }) {
   return tab;
 }
 
+// How a picture looks, whatever its file: the mean colours of 64 x 64 parts of it on white paper (see compare.js)
+async function look({ data, mimeType }) {
+  let bmp;
+  try { bmp = await createImageBitmap(new Blob([data], { type: mimeType })); } catch { return null; } // WMF, EMF, TIFF
+  const N = 64, K = 8, ctx = new OffscreenCanvas(N * K, N * K).getContext("2d", { willReadFrequently: true });
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, N * K, N * K);
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(bmp, 0, 0, N * K, N * K);
+  const px = ctx.getImageData(0, 0, N * K, N * K).data, grid = new Float32Array(N * N * 3), ratio = bmp.width / bmp.height;
+  bmp.close();
+  for (let i = 0; i < px.length; i += 4) {
+    const x = (i / 4) % (N * K), y = (i / 4 - x) / (N * K), at = ((y >> 3) * N + (x >> 3)) * 3;
+    for (let c = 0; c < 3; c++) grid[at + c] += px[i + c] / (K * K);
+  }
+  return { grid, ratio };
+}
+
 function diff(aKey, bKey) {
   const a = current?.tabs.get(aKey), b = current?.tabs.get(bKey);
   if (!a?.blocks || !b?.blocks) throw new Error("비교할 수 없는 탭입니다");
-  return compareBlocks(a.blocks, b.blocks);
+  return compareBlocks(a.blocks, b.blocks, look);
 }
 
 self.onmessage = async (ev) => {
@@ -152,7 +167,7 @@ self.onmessage = async (ev) => {
   try {
     let result;
     if (cmd === "open") result = await open(id, ev.data.name, new Uint8Array(ev.data.bytes));
-    else if (cmd === "diff") result = diff(ev.data.a, ev.data.b);
+    else if (cmd === "diff") result = await diff(ev.data.a, ev.data.b);
     else if (cmd === "other") result = await addOther(ev.data);
     else if (cmd === "hwp") result = await addHwp(ev.data);
     else throw new Error("unknown command " + cmd);

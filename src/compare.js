@@ -12,7 +12,7 @@ const MARKER = /^\s*(?:[•●■□]\s+(?=\d+[.)]))?([-*•·▪◦○●■□
 // kordoc writes links as [text](address) into the text of some formats only. An address the text does not
 // show stays in, so that a changed or lost one is a difference.
 const LINK = /\[((?:[^[\]]|\[[^[\]]*\])*)\]\((\S*?)\)/g;
-function lines(blocks, at, out = []) {
+function lines(blocks, names, at, out = []) {
   const put = (t, i) => {
     t = plainGlyphs(t || "").replace(/\\\$/g, "$").replace(/<\/?(su[bp]|u)>/g, "").replace(LINK, (all, text, to) => (to[0] === "#" || text.includes(to.replace(/^mailto:/, "")) ? text : all)).replace(MARKER, "").trim(); // kordoc writes <sup> from HWP 5 only
     if (t) out.push({ e: { type: "paragraph", text: t }, i });
@@ -24,7 +24,7 @@ function lines(blocks, at, out = []) {
       if (!b.table.captionBelow) put(b.table.caption, i);
       b.table.cells.forEach((row, r) => row.forEach((c, col) => {
         const cell = `${table}.${r}.${col}`;
-        if (c.blocks?.length) lines(c.blocks, cell, out);
+        if (c.blocks?.length) lines(c.blocks, names, cell, out);
         else for (const t of (c.text || "").split("\n")) put(t, cell);
       }));
       if (b.table.captionBelow) put(b.table.caption, i);
@@ -34,11 +34,47 @@ function lines(blocks, at, out = []) {
       const notes = b.footnoteText.split(/;\s+(?=\d+\))/).map((t) => t.replace(/^(\d+\))\s*/, (_, mark) => { text = text.replace(mark, ""); return ""; }));
       for (const t of text.split("\n")) put(t, i);
       put(notes.join(" "), i);
-    } else if (b.type === "image") out.push({ e: { type: "image", text: "" }, i });
+    } else if (b.type === "image") out.push({ e: { type: "image", alt: names.get(b.imageData) || "?" }, i }); // without text two pictures always pair up, another alt makes them "modified"
     else for (const t of (b.text || "").split("\n")) put(t, i);
-    if (b.children) lines(b.children, i, out);
+    if (b.children) lines(b.children, names, i, out);
   });
   return out;
+}
+
+const pictures = (blocks) => blocks.flatMap((b) => [
+  ...(b.type === "image" && b.imageData ? [b.imageData] : []),
+  ...(b.table ? b.table.cells.flat().flatMap((c) => pictures(c.blocks || [])) : []), ...pictures(b.children || [])]);
+
+// A name for every picture, the same for the same picture. Word may compress a picture again when it saves, so files
+// that are on one side only are compared by their look: look() gives the mean colours of a grid laid over the picture.
+// ponytail: 12 of 255 lets heavier JPEG compression through, and with it a digit replaced by one alike in a large picture
+const SAME_LOOK = 12;
+async function namePictures(a, b, look) {
+  const files = [], names = new Map(); // one entry per different file
+  [a, b].forEach((blocks, side) => {
+    for (const img of pictures(blocks)) {
+      const d = img.data;
+      let f = files.find((x) => x.data.length === d.length && x.data.every((v, i) => v === d[i]));
+      if (!f) files.push(f = { data: d, img, name: `${files.length}`, on: [] });
+      f.on[side] = true;
+      names.set(img, f);
+    }
+  });
+  if (look) {
+    const alone = [0, 1].map((side) => files.filter((f) => f.on[side] && !f.on[1 - side]));
+    if (alone[0].length && alone[1].length) {
+      for (const f of alone.flat()) f.look = await look(f.img);
+      const near = alone[0].flatMap((x) => alone[1].map((y) => ({ x, y, far: distance(x.look, y.look) }))).filter((p) => p.far <= SAME_LOOK).sort((p, q) => p.far - q.far);
+      for (const { x, y } of near) if (!x.same && !y.same) { x.same = y.same = true; y.name = x.name; }
+    }
+  }
+  return new Map([...names].map(([img, f]) => [img, f.name]));
+}
+function distance(x, y) {
+  if (!x || !y || Math.abs(x.ratio / y.ratio - 1) > 0.05) return Infinity; // not readable here, or another shape
+  let far = 0;
+  for (let i = 0; i < x.grid.length; i++) far = Math.max(far, Math.abs(x.grid[i] - y.grid[i]));
+  return far;
 }
 
 // A value replaced by another in the same cell comes as "removed" and "added": make it one change
@@ -57,8 +93,9 @@ function joinCells(pairs) {
   return out;
 }
 
-export function compareBlocks(a, b) {
-  const la = lines(a), lb = lines(b);
+export async function compareBlocks(a, b, look) {
+  const names = await namePictures(a, b, look);
+  const la = lines(a, names), lb = lines(b, names);
   const res = diffBlocks(la.map((x) => x.e), lb.map((x) => x.e));
   const ia = new Map(la.map((x) => [x.e, x.i])), ib = new Map(lb.map((x) => [x.e, x.i]));
   const found = joinCells(res.diffs.map((d) => ({ type: d.type, a: ia.get(d.before) ?? null, b: ib.get(d.after) ?? null })));

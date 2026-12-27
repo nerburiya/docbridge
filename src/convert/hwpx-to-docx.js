@@ -150,7 +150,7 @@ function paraMarker(head, ctx) {
   const c = (ctx.counts[id] ||= []);
   c[lv] = (c[lv] || 0) + 1;
   c.length = lv + 1; // a new item resets deeper levels
-  const fmt = (levels.get(lv)?.text || `^${lv}.`).replace(/\^([nN])/g, (_, x) => Array.from({ length: lv }, (_, i) => `^${i + 1}`).join(".") + (x === "N" ? "." : ""));
+  const fmt = (levels.get(lv)?.text ?? `^${lv}.`).replace(/\^([nN])/g, (_, x) => Array.from({ length: lv }, (_, i) => `^${i + 1}`).join(".") + (x === "N" ? "." : ""));
   return fmt.replace(/\^(10|[1-9])/g, (_, d) => {
     const h = levels.get(+d);
     const num = (h?.start ?? 1) + Math.max((c[+d] || 0) - 1, 0);
