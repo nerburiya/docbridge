@@ -17,7 +17,7 @@ import {
   HorizontalPositionRelativeFrom, VerticalPositionRelativeFrom, WidthType, AlignmentType, BorderStyle, LineRuleType, VerticalAlign, ShadingType, PageOrientation,
   HeightRule, TabStopType, LeaderType, TableLayoutType, TableBorders, Header, Footer, PageNumber, FootnoteReferenceRun, EndnoteReferenceRun,
 } from "docx";
-import { unzipSync, strFromU8 } from "fflate";
+import { unzipSync, zipSync, strFromU8, strToU8 } from "fflate";
 import { parseXml, kids, kid, FMT } from "./docx-to-hwpx.js";
 import { ShapeRun } from "./docx-shape.js";
 
@@ -286,6 +286,22 @@ function isBelow(el) {
 }
 
 const PAGE_FIELD = { PAGE: PageNumber.CURRENT, TOTAL_PAGE: PageNumber.TOTAL_PAGES };
+
+// The same for reading an HWPX file with kordoc, which takes the prompts for text (from HWP it leaves them out)
+export function withoutPrompts(bytes) {
+  const isSection = (name) => /^Contents\/section\d+\.xml$/.test(name);
+  if (bytes[0] !== 0x50) return bytes; // not a ZIP file
+  const has = Object.values(unzipSync(bytes, { filter: (f) => isSection(f.name) })).some((x) => strFromU8(x).includes('type="CLICK_HERE"'));
+  if (!has) return bytes;
+  const z = unzipSync(bytes), plain = (x) => squash(x.replace(/<[^>]*>/g, ""));
+  for (const name of Object.keys(z).filter(isSection)) {
+    z[name] = strToU8(strFromU8(z[name]).replace(/(<hp:fieldBegin [^>]*type="CLICK_HERE"[\s\S]*?<\/hp:fieldBegin>)([\s\S]*?)(?=<hp:fieldEnd )/g, (all, field, body) => {
+      const prompt = /name="Direction"[^>]*>([^<]*)</.exec(field)?.[1];
+      return prompt && plain(body) === squash(prompt) ? field + body.replace(/(<hp:t(?: [^>]*)?>)[\s\S]*?<\/hp:t>/g, "$1</hp:t>") : all;
+    }));
+  }
+  return zipSync(z, { level: 0 });
+}
 
 // Headers, footers, notes and page numbers. Returns the runs that stay in the paragraph.
 function readCtrl(ctrl, cp, ctx) {

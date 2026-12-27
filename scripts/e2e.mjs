@@ -68,6 +68,9 @@ const check = (ok, msg) => { console.log(`${ok ? "  ok  " : "  FAIL"} ${msg}`); 
     "emptied cell": [[table(old)], [table(now(1, 1, ""))], "removed 0.1.1 null"],
     "table in a cell": [[table([["가", [p("설명"), table(old)]]])], [table([["가", [p("설명"), table(now(1, 0, "감"))]]])], "modified 0.0.1.1.1.0 0.0.1.1.1.0"],
     "new row": [[table(old)], [table([...old, ["감", "5", "500"]])], "added null 0.3.0, added null 0.3.1, added null 0.3.2"],
+    "link in a table of contents": [[p("[2. 목적 3](#_Toc1)")], [p("2. 목적 3")], ""],
+    "lost address": [[p("[누리집](http://a.kr)")], [p("누리집")], "removed 0 null, added null 0"],
+    "caption": [[{ ...table(old), table: { ...table(old).table, caption: "<표 1> 매출" } }], [{ ...table(old), table: { ...table(old).table, caption: "<표 2> 매출" } }], "modified 0 0"],
     "new table": [[p("앞"), p("뒤")], [p("앞"), table(old), p("뒤")], "added null 1"],
   };
   for (const [name, [a, b, want]] of Object.entries(cases)) {
@@ -106,7 +109,11 @@ for (const sample of samples) {
       const shown = await page.$$eval("#pane img", (is) => is.length);
       check(shown === 5, `tab ${t.label}: shows ${shown} of 5 pictures`);
     }
-    if (sample === "pictures.hwpx" && t.key === "original") {
+    if (sample === "textbox-nested.hwpx" || sample.startsWith("licbyl")) {
+      const nested = await page.$$eval("#pane td table, #pane th table", (ts) => ts.length);
+      check(t.key === "md" || nested > 0, `tab ${t.label}: ${nested} tables inside cells`);
+    }
+    if (sample === "pictures.hwpx" && t.key !== "md") {
       // stored without compression, as Hangul does with JPEG
       const shown = await page.$$eval("#pane img", (is) => is.length), lost = await page.$eval("#pane", (p) => p.innerText.includes("[이미지"));
       check(shown === 10 && !lost, `tab ${t.label}: shows ${shown} of 10 pictures`);
@@ -155,23 +162,12 @@ for (const sample of samples) {
   const stats = await page.$eval("#stats", (s) => s.innerText.replace(/\s+/g, " "));
   check(true, `compare ${await page.$eval("#left", (s) => s.selectedOptions[0].text)} ↔ ${await page.$eval("#right", (s) => s.selectedOptions[0].text)}: ${stats}`);
   // HWP/HWPX conversions must not lose, split or join any line
-  // objects.hwpx: kordoc reads the prompt of an empty form field and skips the table caption; the DOCX is the other way round
-  if (sample === "objects.hwpx") check(/같음 11 달라짐 0 왼쪽만 1 오른쪽만 2/.test(stats), "compare differs only in the form field prompt and the caption");
-  // pictures.hwpx: kordoc leaves out the three pictures in a table cell when it reads the DOCX
-  else if (sample === "pictures.hwpx") check(/달라짐 0 왼쪽만 3 오른쪽만 0/.test(stats), "compare differs only in the pictures in a cell");
-  else if (!sample.endsWith(".docx") || ["notes.docx", "boxes.docx", "tabs.docx", "spacing.docx", "sections.docx", "pages.docx"].includes(sample)) check(/달라짐 0 왼쪽만 0 오른쪽만 0/.test(stats), "compare has no differences");
+  check(/달라짐 0 왼쪽만 0 오른쪽만 0/.test(stats), "compare has no differences");
   // DOCX original shows run-level formatting, so it lines up with its HWPX (sample.docx has one partly bold paragraph)
   if (sample.endsWith(".docx")) {
     const partBold = await page.$$eval("strong", (ss) => ss.some((s) => s.closest(".blk") && s.closest(".blk").innerText.trim().length > s.innerText.length + 5));
     const changed = /달라짐 0/.test(stats);
     check(partBold && changed, `docx original keeps run-level bold (${partBold}), compare has no changed blocks (${changed})`);
-  }
-  if (sample === "pictures.hwpx") {
-    // the cell is marked, not the table around it, and "next" brings it into view
-    const marked = await page.$$eval("#paneL :is(.removed, .added, .modified)", (es) => es.map((e) => e.tagName).join());
-    await page.click("#next");
-    const seen = await page.$eval("#paneL .focus", (e) => { const r = e.getBoundingClientRect(), p = e.closest("article").getBoundingClientRect(); return /^T[DH]$/.test(e.tagName) && r.top >= p.top && r.top < p.bottom; }).catch(() => false);
-    check(/^T[DH]$/.test(marked) && seen, `compare marks ${marked || "nothing"}, next difference in view (${seen})`);
   }
   if (shots) await page.screenshot({ path: path.join(out, `${sample}-compare.png`) });
 
@@ -200,6 +196,11 @@ for (const sample of samples) {
     await page.$eval("#stats", (s) => { s.innerHTML = ""; });
     await (await page.$("#other")).uploadFile(file);
     await page.waitForFunction(() => document.querySelectorAll("#stats .chip").length === 4 && document.getElementById("busy").hidden, { timeout: 30000 });
+    if (cells) {
+      await page.click("#next");
+      const seen = await page.$$eval(".paper .focus", (es) => es.length === 2 && es.every((e) => { const r = e.getBoundingClientRect(), p = e.closest("article").getBoundingClientRect(); return /^T[DH]$/.test(e.tagName) && r.top >= p.top && r.top < p.bottom; }));
+      check(seen, "next difference: the changed cell is in view on both sides");
+    }
     const got = await page.evaluate(() => ({ stats: document.getElementById("stats").innerText.replace(/\s+/g, " "), right: document.getElementById("right").selectedOptions[0].text, cells: [...document.querySelectorAll(".paper .modified")].map((e) => e.innerText.trim()).join("|") }));
     check(got.stats.includes(want) && got.right === path.basename(file) && got.cells === cells, `compare with ${got.right}: ${got.stats}, marked "${got.cells}"`);
   }

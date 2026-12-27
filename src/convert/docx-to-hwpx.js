@@ -1239,8 +1239,10 @@ export async function docxToHwpx(bytes) {
 const FLAGS = ["bold", "italic", "underline", "strike"];
 const squash = (s) => (s || "").replace(/\\\$/g, "$").replace(/\s+/g, "");
 
-export function applyDocxRuns(bytes, blocks) {
-  const paras = readDocx(bytes).blocks.filter((b) => b.kind === "p");
+export function applyDocxRuns(bytes, blocks, images = []) {
+  const doc = readDocx(bytes);
+  fillCells(doc, blocks, images);
+  const paras = doc.blocks.filter((b) => b.kind === "p");
   let at = 0;
   const visit = (b) => {
     if (b.type === "paragraph" || b.type === "heading" || b.type === "list") fix(b);
@@ -1279,4 +1281,75 @@ export function applyDocxRuns(bytes, blocks) {
   };
   blocks.forEach(visit);
   return blocks;
+}
+
+// kordoc reads a DOCX cell as plain text: a table in it becomes lines, and its pictures go to the end of the
+// document, each file once. Put both back where they are, keeping kordoc's text to the letter.
+const linkText = (s) => (s || "").replace(/<\/?su[bp]>/g, "").replace(/\[((?:[^[\]]|\[[^[\]]*\])*)\]\(\S*?\)/g, "$1");
+const ownText = (p) => squash(p.runs.filter((r) => !r.marker).map((r) => r.text || "").join(""));
+const boxed = (p) => p.runs.flatMap((r) => r.img?.blocks || []);
+const parasIn = (bs) => bs.flatMap((b) => (b.kind === "p" ? [b, ...parasIn(boxed(b))] : b.rows.flatMap((r) => r.cells.flatMap((c) => parasIn(c.blocks)))));
+const filesIn = (bs, tables) => bs.flatMap((b) => (b.kind === "p" ? [...b.runs.flatMap((r) => (r.img?.file ? [r.img.file] : [])), ...filesIn(boxed(b), tables)]
+  : tables ? b.rows.flatMap((r) => r.cells.flatMap((c) => filesIn(c.blocks, tables))) : []));
+
+function fillCells(doc, blocks, images) {
+  const names = new Map(images.map((i) => [i.source, i.filename]));
+  const picture = (file) => ({ type: "image", text: names.get(file) || file, imageData: { data: doc.file(file), mimeType: PIC_MIME[file.split(".").pop().toLowerCase()], filename: file } });
+  // Blocks of a cell, taking the text line by line from what kordoc read; null when the two do not match
+  const build = (own, lines) => {
+    const out = [];
+    for (const b of own) {
+      if (b.kind === "tbl") {
+        const cols = Math.max(1, ...b.rows.flatMap((r) => r.cells.map((c) => c.col + c.colSpan)));
+        const cells = b.rows.map(() => Array.from({ length: cols }, () => ({ text: "", colSpan: 1, rowSpan: 1 })));
+        for (const [r, row] of b.rows.entries()) for (const c of row.cells) {
+          const inner = build(c.blocks, lines);
+          if (!inner) return null;
+          cells[r][c.col] = { text: inner.map((x) => x.text || "").filter(Boolean).join("\n"), colSpan: c.colSpan, rowSpan: c.rowSpan, blocks: inner };
+        }
+        out.push({ type: "table", table: { rows: b.rows.length, cols, cells } });
+        continue;
+      }
+      const want = ownText(b);
+      if (want) {
+        let text = lines.shift();
+        while (text !== undefined && !squash(linkText(text)).replace(/\(주:.*\)$/, "").endsWith(want)) text = lines.length ? text + "\n" + lines.shift() : undefined;
+        if (text === undefined) return null;
+        out.push({ type: "paragraph", text });
+      }
+      out.push(...filesIn([{ ...b, runs: b.runs.filter((r) => !r.img?.blocks) }]).map(picture));
+      const box = build(boxed(b), lines);
+      if (!box) return null;
+      out.push(...box);
+    }
+    return out;
+  };
+  const cellAt = (t, r, c) => t.cells[r]?.[c.col];
+  const fits = (t, own) => own.rows.every((row, r) => row.cells.every((c) => {
+    const text = squash(linkText(cellAt(t, r, c)?.text));
+    return parasIn(c.blocks).every((p) => text.includes(ownText(p)));
+  }));
+  const tables = blocks.filter((b) => b.table), placed = new Set();
+  let at = 0;
+  for (const own of doc.blocks.filter((b) => b.kind === "tbl")) {
+    const k = tables.findIndex((b, i) => i >= at && fits(b.table, own));
+    if (k < 0) continue;
+    at = k + 1;
+    for (const [r, row] of own.rows.entries()) for (const c of row.cells) {
+      const cell = cellAt(tables[k].table, r, c), files = filesIn(c.blocks, true);
+      if (!cell || !(files.length || c.blocks.some((b) => b.kind === "tbl"))) continue;
+      const lines = cell.text ? cell.text.split("\n") : [], built = build(c.blocks, lines);
+      cell.blocks = built && !lines.length ? built : [...(cell.text ? [{ type: "paragraph", text: cell.text }] : []), ...files.map(picture)];
+      for (const f of files) placed.add(names.get(f));
+    }
+  }
+  // what kordoc put at the end for the pictures now in their cells
+  const count = (xs) => xs.reduce((m, x) => m.set(x, (m.get(x) || 0) + 1), new Map());
+  const keep = count(filesIn(doc.blocks).map((f) => names.get(f))), have = count(blocks.filter((b) => b.type === "image").map((b) => b.text));
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const b = blocks[i];
+    if (b.type !== "image" || !placed.has(b.text) || have.get(b.text) <= (keep.get(b.text) || 0)) continue;
+    have.set(b.text, have.get(b.text) - 1);
+    blocks.splice(i, 1);
+  }
 }

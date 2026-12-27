@@ -7,21 +7,27 @@ import { plainGlyphs } from "./convert/hwpx-to-docx.js";
 // in reading order, list markers dropped), each remembering the place it came from:
 // "3" is top-level block 3, "3.0.2" row 0, column 2 of the table there, "3.0.2.1.4.0" a cell
 // of the table that is block 1 in that cell. blocks-html.js puts the same places in data-i.
-const MARKER = /^\s*([-*•·▪◦○●■□※\ue000-\uf8ff]|\d+[.)]|[가-하][.)]|[①-⑳])\s+/;
+// "• 1. 개요" is a bullet in front of a number typed by hand
+const MARKER = /^\s*(?:[•●■□]\s+(?=\d+[.)]))?([-*•·▪◦○●■□※\ue000-\uf8ff]|\d+[.)]|[가-하][.)]|[①-⑳])\s+/;
+// kordoc writes links as [text](address) into the text of some formats only. An address the text does not
+// show stays in, so that a changed or lost one is a difference.
+const LINK = /\[((?:[^[\]]|\[[^[\]]*\])*)\]\((\S*?)\)/g;
 function lines(blocks, at, out = []) {
   const put = (t, i) => {
-    t = plainGlyphs(t || "").replace(/\\\$/g, "$").replace(/<\/?su[bp]>/g, "").replace(MARKER, "").trim(); // kordoc writes <sup> from HWP 5 only
+    t = plainGlyphs(t || "").replace(/\\\$/g, "$").replace(/<\/?(su[bp]|u)>/g, "").replace(LINK, (all, text, to) => (to[0] === "#" || text.includes(to.replace(/^mailto:/, "")) ? text : all)).replace(MARKER, "").trim(); // kordoc writes <sup> from HWP 5 only
     if (t) out.push({ e: { type: "paragraph", text: t }, i });
   };
   blocks.forEach((b, k) => {
     const i = at ?? `${k}`;
     if (b.type === "table" && b.table) {
       const table = at === undefined ? k : `${at}.${k}`;
+      if (!b.table.captionBelow) put(b.table.caption, i);
       b.table.cells.forEach((row, r) => row.forEach((c, col) => {
         const cell = `${table}.${r}.${col}`;
         if (c.blocks?.length) lines(c.blocks, cell, out);
         else for (const t of (c.text || "").split("\n")) put(t, cell);
       }));
+      if (b.table.captionBelow) put(b.table.caption, i);
     } else if (b.footnoteText) {
       // From HWPX kordoc writes "1)" into the text and in front of each note; from DOCX neither
       let text = b.text || "";

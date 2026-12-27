@@ -8,7 +8,7 @@ import "../shims/jszip.js";
 import { parse, convertToHwpx, markdownToHwpx, VERSION } from "kordoc";
 import { blocksToDocx } from "./convert/docx-writer.js";
 import { docxToHwpx, applyDocxRuns } from "./convert/docx-to-hwpx.js";
-import { hwpxToDocx } from "./convert/hwpx-to-docx.js";
+import { hwpxToDocx, withoutPrompts } from "./convert/hwpx-to-docx.js";
 import { compareBlocks } from "./compare.js";
 
 const MIME = {
@@ -28,7 +28,7 @@ const now = () => performance.now();
 // Borderless layout tables stay tables, as they are in the file: by default kordoc
 // turns them into paragraphs for HWP/HWPX only, joining the cells of a row into one line.
 async function reread(bytes) {
-  const r = await parse(ab(bytes), { layoutTables: "keep" });
+  const r = await parse(ab(withoutPrompts(bytes)), { layoutTables: "keep", keepTrailingEmptyCols: true });
   if (!r.success) throw new Error(r.error || "다시 읽기 실패");
   if (r.fileType === "docx") runsOrWarn(bytes, r);
   return r;
@@ -39,7 +39,7 @@ function runsOrWarn(bytes, r) {
   // DOCX image blocks only name their file; the preview needs the data on the block, as in HWPX
   const images = new Map((r.images || []).map((i) => [i.filename, i]));
   for (const b of r.blocks) if (b.type === "image") b.imageData ??= images.get(b.text);
-  try { applyDocxRuns(bytes, r.blocks); } catch (e) {
+  try { applyDocxRuns(bytes, r.blocks, r.images); } catch (e) {
     (r.warnings ||= []).push(`글자 단위 서식을 읽지 못했습니다: ${e?.message || e}`);
   }
 }
@@ -60,25 +60,20 @@ async function makeTab(key, label, ext, produce) {
   }
 }
 
-function hasNestedTable(blocks) {
-  return blocks.some((b) => b.table?.cells?.some((row) => row.some((c) => c.blocks?.some((x) => x.type === "table" || hasNestedTable([x])))));
-}
-
 async function open(id, name, bytes) {
   const t0 = now();
   const src = await parse(ab(bytes));
   if (!src.success) throw new Error(`${name}: 읽을 수 없습니다 (${src.error})`);
   const type = src.fileType; // trust parse(), detectFormat() reports DOCX as hwpx
-  if (type === "docx") runsOrWarn(bytes, src);
   // Markdown and heading detection read better with layout tables unfolded (src); tabs show the file as it is
-  const shown = type === "docx" ? src.blocks : (await reread(bytes)).blocks;
+  const shown = await reread(bytes);
   const base = name.replace(/\.[^.]+$/, "");
   const tabs = [];
 
   tabs.push({
     key: "original", label: `원본 (${type.toUpperCase()})`, ext: type, mime: MIME[type] || "application/octet-stream",
-    bytes, blocks: shown, original: true,
-    warnings: (src.warnings || []).map((w) => w.message || String(w)), ms: Math.round(now() - t0),
+    bytes, blocks: shown.blocks, original: true,
+    warnings: (shown.warnings || []).map((w) => w.message || String(w)), ms: Math.round(now() - t0),
   });
 
   let hwpx = type === "hwpx" ? bytes : null; // formatted HWPX, the source of the DOCX tab
@@ -91,19 +86,17 @@ async function open(id, name, bytes) {
   }
   if (type === "hwp" || type === "hwpx") {
     tabs.push(await makeTab("docx", "DOCX", "docx", async () => {
-      const nested = hasNestedTable(shown)
-        ? ["표 안의 표는 DOCX 파일에 표로 들어 있지만, 미리보기에 쓰는 kordoc DOCX 읽기가 셀 안의 표를 읽지 못해 여기서는 바깥 칸의 글로 보입니다."]
-        : [];
+      const failed = [];
       if (hwpx) {
         try {
           const headings = src.blocks.filter((b) => b.type === "heading").map((b) => ({ text: b.text, level: b.level }));
           const r = await hwpxToDocx(hwpx, { title: base, headings });
-          return { bytes: r.data, note: "서식 보존 변환(docbridge)", warnings: [...nested, ...r.warnings] };
+          return { bytes: r.data, note: "서식 보존 변환(docbridge)", warnings: r.warnings };
         } catch (e) {
-          nested.push(`서식 보존 변환에 실패해 구조 변환으로 만들었습니다: ${e?.message || e}`);
+          failed.push(`서식 보존 변환에 실패해 구조 변환으로 만들었습니다: ${e?.message || e}`);
         }
       }
-      return { bytes: new Uint8Array(await blocksToDocx(src.blocks, { title: base, sourceType: type })), note: "구조 변환(docbridge)", warnings: nested };
+      return { bytes: new Uint8Array(await blocksToDocx(src.blocks, { title: base, sourceType: type })), note: "구조 변환(docbridge)", warnings: failed };
     }));
   }
   if (type === "docx") {
