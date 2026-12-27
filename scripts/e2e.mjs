@@ -418,6 +418,7 @@ for (const sample of samples) {
         }
         const odd = strFromU8(z["Contents/header.xml"]).match(/Border type="\w+" width="\d+ mm"/g); // Hangul reads "2 mm" as the thinnest line, it wants "2.0 mm"
         check(!odd, `download ${f}: border widths Hangul can read${odd ? ": " + odd[0] : ""}`);
+        if (sample.endsWith(".docx")) check(!/ textOffset="[^0]/.test(strFromU8(z["Contents/header.xml"])), `download ${f}: headings start at the left edge`);
         if (sample === "tables.docx") {
           // borders and background Hangul will draw for the cell with this text
           const fills = new Map([...strFromU8(z["Contents/header.xml"]).matchAll(/<hh:borderFill id="(\d+)"[\s\S]*?<\/hh:borderFill>/g)].map((m) => [m[1], m[0]]));

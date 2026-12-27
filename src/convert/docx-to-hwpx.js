@@ -1263,7 +1263,8 @@ export async function docxToHwpx(bytes) {
     spine += `<opf:itemref idref="section${i}" linear="yes"/>`;
   });
   z["Contents/content.hpf"] = strToU8(strFromU8(z["Contents/content.hpf"]).replace("</opf:manifest>", items + "</opf:manifest>").replace("</opf:spine>", spine + "</opf:spine>"));
-  z["Contents/header.xml"] = strToU8(head.toString().replace(/secCnt="\d+"/, `secCnt="${files.length}"`));
+  // Heading numbers are plain text here; Hangul would still leave the gap after its own (empty) number
+  z["Contents/header.xml"] = strToU8(head.toString().replace(/secCnt="\d+"/, `secCnt="${files.length}"`).replace(/ textOffset="\d+"/g, ' textOffset="0"'));
   if (z["Preview/PrvText.txt"]) z["Preview/PrvText.txt"] = strToU8(plainText(doc.blocks).slice(0, 1024));
   const parts = {};
   for (const [name, data] of Object.entries(z)) if (!name.endsWith("/")) parts[name] = name === "mimetype" ? [data, { level: 0 }] : data;
