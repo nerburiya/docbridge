@@ -90,8 +90,28 @@ function paraProps(pPr) {
     contextual: on(kid(pPr, "w:contextualSpacing")),
     borders: kid(pPr, "w:pBdr") && readBorders(kid(pPr, "w:pBdr")),
     shade: readShade(pPr),
+    tabs: kid(pPr, "w:tabs") && readTabs(kid(pPr, "w:tabs")),
   });
 }
+
+// Tab stops by position (null: takes away one of the style below), so that they merge like properties
+const TAB = { left: "LEFT", start: "LEFT", num: "LEFT", center: "CENTER", right: "RIGHT", end: "RIGHT", decimal: "DECIMAL" };
+// Hangul's names do not match what it draws: DASH is a row of dots, DOT one of short dashes
+const LEADER = { dot: "DASH", middleDot: "DASH", hyphen: "DOT", underscore: "SOLID", heavy: "SOLID" };
+function readTabs(el) {
+  const out = {};
+  for (const t of kids(el, "w:tab")) {
+    const pos = num(t, "w:pos"), type = TAB[val(t)];
+    if (pos != null && (type || val(t) === "clear")) out[pos] = type ? { type, leader: LEADER[t.attrs["w:leader"]] || "NONE" } : null;
+  }
+  return out;
+}
+
+// Paragraph properties on top of each other, weakest first. Tab stops add up, the rest replace
+const mergeP = (...ps) => {
+  const p = Object.assign({}, ...ps), tabs = ps.map((x) => x?.tabs).filter(Boolean);
+  return tabs.length > 1 ? { ...p, tabs: Object.assign({}, ...tabs) } : p;
+};
 
 function readTheme(xml) {
   if (!xml) return {};
@@ -244,7 +264,7 @@ function resolveStyle(styles, id, seen = new Set()) {
   if (!s || seen.has(id)) return { p: {}, r: {}, names: [] };
   seen.add(id);
   const base = resolveStyle(styles, s.basedOn, seen);
-  return { p: { ...base.p, ...s.p }, r: { ...base.r, ...s.r }, names: [...base.names, s.name, id] };
+  return { p: mergeP(base.p, s.p), r: { ...base.r, ...s.r }, names: [...base.names, s.name, id] };
 }
 
 function readNumbering(xml) {
@@ -533,12 +553,12 @@ function readPara(p, ctx) {
   const style = val(kid(pPr, "w:pStyle")) || ctx.styles.defaultP;
   const st = resolveStyle(ctx.styles.styles, style);
   const direct = paraProps(pPr);
-  const base = { ...ctx.styles.defaults.p, ...ctx.cell?.p, ...st.p }; // a table style sits below the paragraph style
-  let pp = { ...base, ...direct };
+  const base = mergeP(ctx.styles.defaults.p, ctx.cell?.p, st.p); // a table style sits below the paragraph style
+  let pp = mergeP(base, direct);
   let marker = null;
   if (pp.numId && pp.numId !== "0") {
     marker = listMarker(ctx, pp.numId, pp.ilvl ?? 0);
-    if (marker) pp = { ...base, ...marker.p, ...direct };
+    if (marker) pp = mergeP(base, marker.p, direct);
   }
   const baseR = { ...ctx.styles.defaults.r, ...ctx.cell?.r, ...st.r };
   const para = { kind: "p", style, pp, runs: [], heading: headingLevel(st.names, pp.outline), pageBreak: !!pp.pageBreak, fields: [] };
@@ -550,6 +570,9 @@ function readPara(p, ctx) {
   para.runs = [...para.runs.filter(atTop), ...para.runs.filter((r) => !atTop(r))];
   if (marker?.text) para.runs.unshift({ props: para.runs[0]?.props || baseR, text: marker.text, marker: true });
   para.empty = { props: baseR };
+  // Word has a stop of its own at a hanging indent
+  if (!para.runs.some((r) => r.text?.includes("\t"))) delete pp.tabs;
+  else if (pp.first < 0 && pp.left > 0) pp.tabs = { [pp.left]: { type: "LEFT", leader: "NONE" }, ...pp.tabs };
   return para;
 }
 
@@ -726,8 +749,9 @@ export function readDocx(bytes) {
   const settings = part("word/settings.xml");
   const evenOdd = !!on(kid(settings && kid(parseXml(settings), "w:settings"), "w:evenAndOddHeaders"));
   const stories = readStories(body, ctx, part, evenOdd);
+  const tabStep = num(kid(settings && kid(parseXml(settings), "w:settings"), "w:defaultTabStop"), "w:val") || 720;
   const start = num(kid(find(body, "w:sectPr")[0], "w:pgNumType"), "w:start");
-  return { page, blocks, ...stories, start, skipped: ctx.skipped, rotated: ctx.rotated, file: (n) => z[n] };
+  return { page, blocks, ...stories, start, tabStep, skipped: ctx.skipped, rotated: ctx.rotated, file: (n) => z[n] };
 }
 
 // ---------- HWPX writing ----------
@@ -771,6 +795,7 @@ class Header {
     this.baseFonts = this.fonts.length;
     this.chars = new Map(); this.charNext = this.count("charProperties");
     this.paras = new Map(); this.paraNext = this.count("paraProperties");
+    this.tabs = new Map(); this.tabNext = this.count("tabProperties");
     this.fills = new Map(); this.fillNext = this.count("borderFills") + 1; // ids start at 1
   }
   count(tag) { return +new RegExp(`<hh:${tag} itemCnt="(\\d+)"`).exec(this.xml)[1]; }
@@ -797,6 +822,17 @@ class Header {
     }
     return /id="(\d+)"/.exec(this.chars.get(key))[1];
   }
+  tab(tabs) {
+    const items = Object.entries(tabs || {}).filter(([pos, t]) => t && pos > 0).sort((a, b) => a[0] - b[0]);
+    if (!items.length) return 0;
+    // like Hangul: HWPUNIT for current readers, doubled for old ones
+    const body = items.map(([pos, t]) => {
+      const item = (v, unit) => `<hh:tabItem pos="${v}" type="${t.type}" leader="${t.leader}"${unit}/>`;
+      return `<hp:switch><hp:case hp:required-namespace="http://www.hancom.co.kr/hwpml/2016/HwpUnitChar">${item(pos * HU, ' unit="HWPUNIT"')}</hp:case><hp:default>${item(pos * HU * 2, "")}</hp:default></hp:switch>`;
+    }).join("");
+    if (!this.tabs.has(body)) this.tabs.set(body, `<hh:tabPr id="${this.tabNext++}" autoTabLeft="0" autoTabRight="0">${body}</hh:tabPr>`);
+    return /id="(\d+)"/.exec(this.tabs.get(body))[1];
+  }
   // factor: height of a single line over the font size, what Hangul's percentage counts
   para(pp, heading, shape = { size: 10, factor: 1.6 }) {
     const { factor } = shape;
@@ -813,11 +849,12 @@ class Header {
     const lead = boxed ? halfLead(pp, shape) : 0;
     const gap = (side) => Math.max(0, (edges[side]?.type ? edges[side].space * 100 : 0) + ({ top: lead, bottom: -lead }[side] || 0));
     const joined = boxed && (pp.joinNext || pp.joinPrev) ? 1 : 0;
-    const key = [align, heading, fill, joined, gap("left"), gap("right"), gap("top"), gap("bottom"), m.intent, m.left, m.right, m.prev, m.next, ls.type, ls.value].join("|");
+    const tab = this.tab(pp.tabs);
+    const key = [align, heading, tab, fill, joined, gap("left"), gap("right"), gap("top"), gap("bottom"), m.intent, m.left, m.right, m.prev, m.next, ls.type, ls.value].join("|");
     if (!this.paras.has(key)) {
       const id = this.paraNext++;
       const hm = (t, v) => `<hc:${t} value="${Math.round(v)}" unit="HWPUNIT"/>`;
-      this.paras.set(key, `<hh:paraPr id="${id}" tabPrIDRef="0" condense="0" fontLineHeight="0" snapToGrid="0" suppressLineNumbers="0" checked="0" textDir="AUTO">`
+      this.paras.set(key, `<hh:paraPr id="${id}" tabPrIDRef="${tab}" condense="0" fontLineHeight="0" snapToGrid="0" suppressLineNumbers="0" checked="0" textDir="AUTO">`
         + `<hh:align horizontal="${align}" vertical="BASELINE"/>`
         + (heading ? `<hh:heading type="OUTLINE" idRef="0" level="${heading - 1}"/>` : '<hh:heading type="NONE" idRef="0" level="0"/>')
         + '<hh:breakSetting breakLatinWord="KEEP_WORD" breakNonLatinWord="BREAK_WORD" widowOrphan="0" keepWithNext="0" keepLines="0" pageBreakBefore="0" lineWrap="BREAK"/>'
@@ -856,6 +893,7 @@ class Header {
         .replace(`</hh:${tag}>`, [...items.values()].join("") + `</hh:${tag}>`);
     };
     add("charProperties", this.chars, this.charNext);
+    add("tabProperties", this.tabs, this.tabNext);
     add("paraProperties", this.paras, this.paraNext);
     add("borderFills", this.fills, this.fillNext - 1);
     const extra = this.fonts.slice(this.baseFonts);
@@ -1019,6 +1057,7 @@ export async function docxToHwpx(bytes) {
   // Hangul's body starts at top + header: "top" is paper to header, "header" is header to body
   const top = Math.min(p.header, p.top), bottom = Math.min(p.footer, p.bottom);
   let secPr = /<hp:secPr[\s\S]*?<\/hp:secPr>(?:<hp:ctrl>[\s\S]*?<\/hp:ctrl>)?/.exec(sec)[0]
+    .replace(/ tabStop="\d+"/, ` tabStop="${doc.tabStep * HU * 2}" tabStopVal="${doc.tabStep * HU}" tabStopUnit="HWPUNIT"`)
     .replace(/<hp:pagePr [^>]*>/, `<hp:pagePr landscape="${p.landscape ? "NARROWLY" : "WIDELY"}" width="${pw * HU}" height="${ph * HU}" gutterType="LEFT_ONLY">`)
     .replace(/<hp:margin [^>]*\/>/, `<hp:margin header="${(p.top - top) * HU}" footer="${(p.bottom - bottom) * HU}" gutter="${p.gutter * HU}" left="${p.left * HU}" right="${p.right * HU}" top="${top * HU}" bottom="${bottom * HU}"/>`);
   const blocks = doc.blocks.length ? doc.blocks : [{ kind: "p", pp: {}, runs: [], empty: { props: {} } }];

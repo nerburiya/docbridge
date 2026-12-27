@@ -93,7 +93,7 @@ for (const sample of samples) {
   // HWP/HWPX conversions must not lose, split or join any line
   // objects.hwpx: kordoc reads the prompt of an empty form field and skips the table caption; the DOCX is the other way round
   if (sample === "objects.hwpx") check(/같음 11 달라짐 0 왼쪽만 1 오른쪽만 2/.test(stats), "compare differs only in the form field prompt and the caption");
-  else if (!sample.endsWith(".docx") || ["notes.docx", "boxes.docx"].includes(sample)) check(/달라짐 0 왼쪽만 0 오른쪽만 0/.test(stats), "compare has no differences");
+  else if (!sample.endsWith(".docx") || ["notes.docx", "boxes.docx", "tabs.docx"].includes(sample)) check(/달라짐 0 왼쪽만 0 오른쪽만 0/.test(stats), "compare has no differences");
   // DOCX original shows run-level formatting, so it lines up with its HWPX (sample.docx has one partly bold paragraph)
   if (sample.endsWith(".docx")) {
     const partBold = await page.$$eval("strong", (ss) => ss.some((s) => s.closest(".blk") && s.closest(".blk").innerText.trim().length > s.innerText.length + 5));
@@ -136,6 +136,15 @@ for (const sample of samples) {
         const notes = part(/word\/footnotes\.xml$/).includes("둘째 각주입니다.") && part(/word\/endnotes\.xml$/).includes("미주입니다.");
         const refs = (part(/word\/document\.xml$/).match(/<w:(footnote|endnote)Reference /g) || []).length;
         check(header && number && notes && refs === 3, `download ${f}: header (${header}), page number (${number}), notes (${notes}), ${refs} note marks`);
+      } else if (sample === "tabs.hwpx" && f.endsWith(".docx")) {
+        const xml = strFromU8(unzipSync(bytes)["word/document.xml"]);
+        const of = (text) => xml.split("<w:p>").find((p) => p.includes(text)) || "";
+        const stops = (text) => [...of(text).matchAll(/<w:tab w:val="(\w+)" w:pos="(\d+)"(?: w:leader="(\w+)")?/g)].map((m) => m.slice(1).filter(Boolean).join(" ")).join(", ");
+        const got = ["제1장", "제2장", "내어쓰기", "담당", "기본", "왼쪽 글"].map(stops);
+        // past the edge of the text (8504): pulled back to it, less the right indent; none: the default step
+        const want = ["right 8504 dot", "right 8104 dot", "left 1600", "left 1200, center 6000 hyphen", "", "right 8504"];
+        const step = strFromU8(unzipSync(bytes)["word/settings.xml"]).includes('<w:defaultTabStop w:val="800"/>'), hanging = /w:hanging/.test(of("내어쓰기"));
+        check(JSON.stringify(got) === JSON.stringify(want) && step && !hanging, `download ${f}: tab stops ${got.join(" / ")}, default step (${step}), no hanging indent in the way (${!hanging})`);
       } else if (sample === "sections.hwpx" && f.endsWith(".docx")) {
         // header, page number format, new number and orientation on the first page of each Word section
         // (pages 1, 2-3, 4-5, 6, 7); what Hangul prints on each is in samples/NOTICE.md
@@ -175,7 +184,7 @@ for (const sample of samples) {
           const runs = [...p.matchAll(/<hp:run charPrIDRef="(\d+)"><hp:t>[^<]/g)].map((m) => boldIds.has(m[1]));
           return runs.includes(true) && runs.includes(false);
         });
-        const sized = r.blocks.some((b) => b.type === "heading" && b.style?.fontSize !== 10);
+        const sized = sample === "tabs.docx" || r.blocks.some((b) => b.type === "heading" && b.style?.fontSize !== 10); // no headings there
         check(bold && sized, `download ${f}: keeps run-level bold (${bold}) and font sizes (${sized})`);
         const z = unzipSync(bytes), xml = strFromU8(z["Contents/section0.xml"]);
         // Hangul's body starts at top + header, so the two must add up to Word's top margin
@@ -183,6 +192,18 @@ for (const sample of samples) {
         const mar = /<w:pgMar [^>]*>/.exec(strFromU8(unzipSync(await readFile(path.join(dist, "samples", sample)))["word/document.xml"]))[0];
         const tw = (k) => +new RegExp(`w:${k}="(\\d+)"`).exec(mar)[1] * 5;
         check(+m[1] + +m[3] === tw("top") && +m[2] + +m[4] === tw("bottom"), `download ${f}: page margins match Word`);
+        if (sample === "tabs.docx") {
+          const head = strFromU8(z["Contents/header.xml"]);
+          const stops = (text) => {
+            const para = /paraPrIDRef="(\d+)"/.exec(xml.split("<hp:p ").find((p) => p.includes(text)))[1];
+            const tab = new RegExp(`<hh:paraPr id="${para}" tabPrIDRef="(\\d+)"`).exec(head)[1];
+            const items = new RegExp(`<hh:tabPr id="${tab}"[^>]*?(?:/>|>([\\s\\S]*?)</hh:tabPr>)`).exec(head)[1] || "";
+            return [...items.matchAll(/pos="(\d+)" type="(\w+)" leader="(\w+)" unit/g)].map((m) => m.slice(1).join(" ")).join(", ");
+          };
+          const got = ["왼쪽 머리말", "제1장", "부록", "내어쓰기", "금액"].map(stops);
+          const want = ["22565 CENTER NONE, 45130 RIGHT NONE", "45130 RIGHT DASH", "20000 LEFT NONE", "5000 LEFT NONE", "30000 DECIMAL DOT"];
+          check(JSON.stringify(got) === JSON.stringify(want) && /tabStopVal="4000"/.test(xml), `download ${f}: tab stops ${got.join(" / ")}`);
+        }
         if (sample === "notes.docx") {
           const header = /<hp:header [^>]*applyPageType="BOTH">(?:(?!<\/hp:header>)[\s\S])*2026년 사업 보고서/.test(xml);
           const number = /<hp:footer (?:(?!<\/hp:footer>)[\s\S])*numType="PAGE"/.test(xml);

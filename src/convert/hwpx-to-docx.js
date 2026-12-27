@@ -15,7 +15,7 @@
 import {
   Document, Packer, Paragraph, TextRun, Tab, Table, TableRow, TableCell, ImageRun, HeadingLevel,
   HorizontalPositionRelativeFrom, VerticalPositionRelativeFrom, WidthType, AlignmentType, BorderStyle, LineRuleType, VerticalAlign, ShadingType, PageOrientation,
-  HeightRule, TableLayoutType, TableBorders, Header, Footer, PageNumber, FootnoteReferenceRun, EndnoteReferenceRun,
+  HeightRule, TabStopType, LeaderType, TableLayoutType, TableBorders, Header, Footer, PageNumber, FootnoteReferenceRun, EndnoteReferenceRun,
 } from "docx";
 import { unzipSync, strFromU8 } from "fflate";
 import { parseXml, kids, kid, FMT } from "./docx-to-hwpx.js";
@@ -25,6 +25,10 @@ const TW = 1 / 5; // twips per HWPUNIT
 const ALIGN = { LEFT: AlignmentType.LEFT, CENTER: AlignmentType.CENTER, RIGHT: AlignmentType.RIGHT, JUSTIFY: AlignmentType.JUSTIFIED, DISTRIBUTE: AlignmentType.DISTRIBUTE, DISTRIBUTE_SPACE: AlignmentType.DISTRIBUTE };
 const HEADINGS = [null, HeadingLevel.HEADING_1, HeadingLevel.HEADING_2, HeadingLevel.HEADING_3, HeadingLevel.HEADING_4, HeadingLevel.HEADING_5, HeadingLevel.HEADING_6];
 const BORDER = { NONE: BorderStyle.NONE, SOLID: BorderStyle.SINGLE, DASH: BorderStyle.DASHED, DOT: BorderStyle.DOTTED, DOUBLE_SLIM: BorderStyle.DOUBLE, SLIM_THICK: BorderStyle.DOUBLE, THICK_SLIM: BorderStyle.DOUBLE, SLIM_THICK_SLIM: BorderStyle.TRIPLE };
+const TAB = { LEFT: TabStopType.LEFT, CENTER: TabStopType.CENTER, RIGHT: TabStopType.RIGHT, DECIMAL: TabStopType.DECIMAL };
+// As Hangul draws them, whatever the name: DASH and CIRCLE are dots, DOT is short dashes. The rest are solid lines.
+// Not Word's middle dot: Korean fonts draw it a full character wide
+const LEADER = { NONE: undefined, DASH: LeaderType.DOT, CIRCLE: LeaderType.DOT, DOT: LeaderType.HYPHEN, DASH_DOT: LeaderType.HYPHEN, DASH_DOT_DOT: LeaderType.HYPHEN, LONG_DASH: LeaderType.HYPHEN };
 const MIME = { png: "png", jpg: "jpg", jpeg: "jpg", gif: "gif", bmp: "bmp" };
 
 const at = (el, a) => el?.attrs[a];
@@ -62,6 +66,11 @@ function readHeader(xml) {
       strike: !!s && !["NONE", "3D", undefined].includes(at(s, "shape")), // Hangul writes "3D" for no line, and draws none
     });
   }
+  const tabs = new Map(kids(kid(ref, "hh:tabProperties"), "hh:tabPr").map((t) => [at(t, "id"), {
+    autoLeft: at(t, "autoTabLeft") === "1", autoRight: at(t, "autoTabRight") === "1",
+    items: kids(t).flatMap((k) => (k.name === "hp:switch" ? kids(kid(k, "hp:case"), "hh:tabItem") : k.name === "hh:tabItem" ? [k] : []))
+      .map((i) => ({ pos: n(i, "pos"), type: at(i, "type"), leader: at(i, "leader") })),
+  }]));
   const paras = new Map();
   for (const p of kids(kid(ref, "hh:paraProperties"), "hh:paraPr")) {
     const br = kid(p, "hh:breakSetting");
@@ -73,6 +82,7 @@ function readHeader(xml) {
       anywhere: at(br, "breakNonLatinWord") === "KEEP_WORD",
       widow: at(br, "widowOrphan") === "1", keepNext: at(br, "keepWithNext") === "1", keepLines: at(br, "keepLines") === "1",
       intent: mv("intent"), left: mv("left"), right: mv("right"), prev: mv("prev"), next: mv("next"),
+      tabs: tabs.get(at(p, "tabPrIDRef")),
       lsType: at(ls, "type"), lsValue: n(ls, "value"),
       outline: at(h, "type") === "OUTLINE" ? n(h, "level") + 1 : 0,
       head: h && at(h, "type") !== "NONE" ? { type: at(h, "type"), id: at(h, "idRef"), level: n(h, "level") + 1 } : null,
@@ -518,6 +528,7 @@ export function readHwpx(bytes) {
     const sec = kid(parseXml(part(s)), "hs:sec");
     const find = (el, name) => (el.name === name ? el : kids(el).map((k) => find(k, name)).find(Boolean));
     const secPr = find(sec, "hp:secPr"), pagePr = find(sec, "hp:pagePr"), m = kid(pagePr, "hp:margin"), vis = kid(secPr, "hp:visibility");
+    ctx.tabStep ||= n(secPr, "tabStopVal") || n(secPr, "tabStop") / 2;
     if (at(secPr, "outlineShapeIDRef")) ctx.outlineId = at(secPr, "outlineShapeIDRef");
     const page = pagePr ? {
       w: n(pagePr, "width"), h: n(pagePr, "height"), landscape: at(pagePr, "landscape") === "NARROWLY",
@@ -529,7 +540,7 @@ export function readHwpx(bytes) {
     ];
     pages.push(...readPages(sec, page, ctx));
   }
-  return { ...toSections(pages), flat: ctx.flat.n };
+  return { ...toSections(pages), tabStep: ctx.tabStep || 4000, flat: ctx.flat.n };
 }
 
 // The paragraphs of a section, page by page as Hangul laid them out: a page starts at a page break
@@ -630,7 +641,23 @@ function textRuns(r, ctx) {
 
 const squash = (s) => (s || "").replace(/\\\$/g, "$").replace(/\s+/g, "");
 
-function paragraph(b, ctx) {
+// Tab stops, for paragraphs that hold a tab. Both programs measure from the left edge of the text
+// area, not from the paragraph's indent. Hangul pulls a stop past the right edge back to it.
+function tabStops(b, width) {
+  const { tabs, left = 0, right = 0, intent = 0 } = b.pp;
+  if (!tabs || !b.runs.some((r) => r.text?.includes("\t"))) return undefined;
+  const edge = Math.round(width - right * TW), stops = new Map();
+  for (const { pos, type, leader } of tabs.items) {
+    const position = Math.round(pos * TW);
+    stops.set(type === "LEFT" ? position : Math.min(position, edge), { type: TAB[type] || TabStopType.LEFT, leader: leader in LEADER ? LEADER[leader] : LeaderType.UNDERSCORE });
+  }
+  const auto = (position, type) => { if (!stops.has(position)) stops.set(position, { type }); };
+  if (tabs.autoLeft && intent < 0) auto(Math.round((left - intent) * TW), TabStopType.LEFT);
+  if (tabs.autoRight) auto(edge, TabStopType.RIGHT);
+  return stops.size ? [...stops].sort((x, y) => x[0] - y[0]).map(([position, s]) => ({ position, ...s })) : undefined;
+}
+
+function paragraph(b, ctx, width) {
   const pp = b.pp;
   let level = pp.outline || 0;
   // Headings kordoc found in the source (by text, in order), so the DOCX reads back the same
@@ -638,7 +665,10 @@ function paragraph(b, ctx) {
   const hint = ctx.headings[ctx.hi];
   if (text && hint && hint.text === text) { level = hint.level; ctx.hi++; }
   const indent = {};
-  if (pp.intent < 0) { indent.left = Math.round((pp.left - pp.intent) * TW); indent.hanging = Math.round(-pp.intent * TW); }
+  // Word puts a tab stop at a hanging indent, Hangul only on request. A single line does not need the indent
+  const single = pp.intent < 0 && !pp.tabs?.autoLeft && b.seg?.lines === 1 && b.runs.some((r) => r.text?.includes("\t"));
+  if (single) indent.left = Math.round(pp.left * TW);
+  else if (pp.intent < 0) { indent.left = Math.round((pp.left - pp.intent) * TW); indent.hanging = Math.round(-pp.intent * TW); }
   else { if (pp.left) indent.left = Math.round(pp.left * TW); if (pp.intent) indent.firstLine = Math.round(pp.intent * TW); }
   if (pp.right) indent.right = Math.round(pp.right * TW);
   if (b.thin) return new Paragraph({ alignment: ALIGN[pp.align], indent, ...THIN, pageBreakBefore: b.pageBreak || undefined, children: b.runs.flatMap((r) => textRuns(r, ctx)) });
@@ -656,7 +686,7 @@ function paragraph(b, ctx) {
   else if (pp.lsType === "FIXED" && pp.lsValue) Object.assign(spacing, { line: Math.round(pp.lsValue * TW), lineRule: LineRuleType.EXACT });
   else if (pp.lsType === "AT_LEAST" && pp.lsValue) Object.assign(spacing, { line: Math.round(pp.lsValue * TW), lineRule: LineRuleType.AT_LEAST });
   return new Paragraph({
-    alignment: ALIGN[pp.align], indent, spacing,
+    alignment: ALIGN[pp.align], indent, spacing, tabStops: tabStops(b, width),
     heading: level ? HEADINGS[Math.min(6, level)] : undefined,
     pageBreakBefore: b.pageBreak || undefined,
     wordWrap: pp.anywhere || undefined, // writes w:wordWrap="0": Hangul text may break inside a word
@@ -692,7 +722,7 @@ function table(t, ctx, maxW) {
     height: t.rowH[r] && !full[r] && t.rowH[r] * TW < ctx.bodyH ? { value: height(r), rule: exact[r] ? HeightRule.EXACT : HeightRule.ATLEAST } : undefined,
     tableHeader: r < headers || undefined,
     children: cells.sort((a, b) => a.col - b.col).map((c) => {
-      const w = widths.slice(c.col, c.col + c.colSpan).reduce((a, b) => a + b, 0);
+      const w = widths.slice(c.col, c.col + c.colSpan).reduce((a, b) => a + b, 0), pad = c.margin || t.margin;
       if (c.back) { // behind the text, measured from the cell
         const emu = (x) => Math.round(x * 127), px = (x) => Math.max(1, Math.round(x / 75));
         const back = new ImageRun({
@@ -708,7 +738,7 @@ function table(t, ctx, maxW) {
         if (only) { c.blocks = [{ ...only, back }]; c.vAlign = "TOP"; }
         else if (c.blocks[0]?.kind === "p") c.blocks[0].back = back;
       }
-      const inner = children(c.blocks, ctx, Math.max(w - 200, 600));
+      const inner = children(c.blocks, ctx, Math.max(w - 200, 600), pad ? w - pad.left - pad.right : undefined);
       return new TableCell({
         children: inner.length && !(inner[inner.length - 1] instanceof Table) ? inner : [...inner, spacer()],
         columnSpan: c.colSpan > 1 ? c.colSpan : undefined,
@@ -742,7 +772,8 @@ const THIN = { spacing: { before: 0, after: 0, line: 20, lineRule: LineRuleType.
 // The space goes below the 1pt line: Word drops it at the end of a page, as Hangul does
 const spacer = (tw = 20, pageBreakBefore) => new Paragraph({ ...THIN, pageBreakBefore, spacing: { ...THIN.spacing, after: Math.max(0, tw - 20) } });
 
-function children(blocks, ctx, maxW) {
+// lineW: width of the text lines, where maxW leaves room for objects
+function children(blocks, ctx, maxW, lineW = maxW) {
   const out = [];
   let gap = 0; // below the last table
   for (const b of blocks) {
@@ -752,7 +783,7 @@ function children(blocks, ctx, maxW) {
     // Word merges two tables that touch; keep a paragraph between them
     if (brk || above > 20 || (b.kind === "tbl" && out[out.length - 1] instanceof Table)) out.push(spacer(above, brk || undefined));
     gap = b.kind === "tbl" ? Math.round((b.after || 0) * TW) : 0;
-    if (b.kind === "p") out.push(paragraph(b, ctx));
+    if (b.kind === "p") out.push(paragraph(b, ctx, lineW));
     else if (b.kind === "img") out.push(image(b, maxW));
     else out.push(table(b, ctx, maxW));
   }
@@ -829,6 +860,7 @@ export async function hwpxToDocx(hwpx, opts = {}) {
     title: opts.title || undefined,
     creator: "docbridge",
     evenAndOddHeaderAndFooters: split,
+    defaultTabStop: tw(src.tabStep), // Word has it once for the document
     styles: { default: { document: { paragraph: { widowControl: false, autoSpaceLatinAndEastAsianText: false, autoSpaceEastAsianText: false }, run: { font: { ascii: "함초롬바탕", hAnsi: "함초롬바탕", eastAsia: "함초롬바탕" }, size: 20 } } } },
     sections: src.sections.map(section),
   });
