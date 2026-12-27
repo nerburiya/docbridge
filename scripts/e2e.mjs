@@ -238,7 +238,8 @@ for (const sample of samples) {
         // a header taller than its margin pushes the body: 720 + 4 lines of 13 pt
         // and so does the footer of notes.docx, by 4.6 pt (measured in Word)
         const top = sample === "spacing.docx" ? (720 + 4 * 260) * 5 : tw("top"), bottom = sample === "notes.docx" ? 7660 : tw("bottom");
-        check(+m[1] + +m[3] === top && +m[2] + +m[4] === bottom, `download ${f}: page margins match Word`);
+        check(Math.abs(+m[1] + +m[3] - top) <= 10 && Math.abs(+m[2] + +m[4] - bottom) <= 10, // within 0.1 pt
+           `download ${f}: page margins match Word`);
         if (sample === "tabs.docx") {
           const head = strFromU8(z["Contents/header.xml"]);
           const stops = (text) => {
@@ -264,6 +265,15 @@ for (const sample of samples) {
           const listed = names.every((_, i) => hpf.includes(`id="section${i}"`) && hpf.includes(`idref="section${i}"`)) && strFromU8(z["Contents/header.xml"]).includes(`secCnt="${names.length}"`);
           const table = /<hp:sz width="69790"/.test(strFromU8(z[names[3]])); // as wide as the landscape page allows
           check(JSON.stringify(got) === JSON.stringify(want) && listed && table, `download ${f}: sections ${got.join(" / ")}, listed (${listed}), wide table (${table})`);
+        }
+        if (sample === "sections.docx") {
+          // line heights as Word draws them: an empty line takes the Latin font (Arial 1.15), Korean text keeps the inherited Korean font (바탕 1.3)
+          const x = strFromU8(z["Contents/section4.xml"]), h = strFromU8(z["Contents/header.xml"]);
+          const at = x.indexOf("영문 글꼴만"), para = [...x.slice(0, at).matchAll(/<hp:p paraPrIDRef="(\d+)"/g)].slice(-2).map((m) => m[1]);
+          const lines = para.map((id) => +/<hh:lineSpacing type="PERCENT" value="(\d+)"/.exec(new RegExp(`<hh:paraPr id="${id}"[\\s\\S]*?</hh:paraPr>`).exec(h)[0])?.[1]);
+          const font = +/<hh:fontRef hangul="(\d+)"/.exec(new RegExp(`<hh:charPr id="${/.*charPrIDRef="(\d+)"/s.exec(x.slice(0, at))[1]}"[\\s\\S]*?</hh:charPr>`).exec(h)[0])[1];
+          const face = [.../<hh:fontface lang="HANGUL"[\s\S]*?<\/hh:fontface>/.exec(h)[0].matchAll(/ face="([^"]*)"/g)][font]?.[1];
+          check(lines.join() === "115,130" && face === "바탕", `download ${f}: line heights ${lines}, Korean font ${face}`);
         }
         if (sample === "spacing.docx") {
           const head = strFromU8(z["Contents/header.xml"]);

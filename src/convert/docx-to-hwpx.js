@@ -66,8 +66,8 @@ function runProps(rPr, theme) {
     ratio: num(kid(rPr, "w:w"), "w:val"), // %
     spacing: num(kid(rPr, "w:spacing"), "w:val"), // twips
     size: num(kid(rPr, "w:sz"), "w:val") && num(kid(rPr, "w:sz"), "w:val") / 2, // pt
-    fontH: f && (f.attrs["w:eastAsia"] || theme[f.attrs["w:eastAsiaTheme"]] || f.attrs["w:ascii"] || theme[f.attrs["w:asciiTheme"]]),
-    fontL: f && (f.attrs["w:ascii"] || theme[f.attrs["w:asciiTheme"]] || f.attrs["w:hAnsi"] || theme[f.attrs["w:hAnsiTheme"]]),
+    fontH: f && (f.attrs["w:eastAsia"] || theme[f.attrs["w:eastAsiaTheme"]] || undefined),
+    fontL: f && (f.attrs["w:ascii"] || theme[f.attrs["w:asciiTheme"]] || f.attrs["w:hAnsi"] || theme[f.attrs["w:hAnsiTheme"]] || undefined),
     color: /^[0-9a-f]{6}$/i.test(color || "") ? "#" + color.toUpperCase() : undefined,
   });
 }
@@ -580,7 +580,7 @@ function readPara(p, ctx) {
   const atTop = (r) => r.img?.anchor?.v.rel === "PARA" && !r.img.anchor.byLine;
   para.runs = [...para.runs.filter(atTop), ...para.runs.filter((r) => !atTop(r))];
   if (marker?.text) para.runs.unshift({ props: para.runs[0]?.props || baseR, text: marker.text, marker: true });
-  para.empty = { props: baseR };
+  para.empty = { props: { ...baseR, ...runProps(kid(pPr, "w:rPr"), ctx.theme) } }; // the paragraph mark sets the height of an empty line
   // Word has a stop of its own at a hanging indent
   if (!para.runs.some((r) => r.text?.includes("\t"))) delete pp.tabs;
   else if (pp.first < 0 && pp.left > 0) pp.tabs = { [pp.left]: { type: "LEFT", leader: "NONE" }, ...pp.tabs };
@@ -791,19 +791,30 @@ const WIDTHS = [0.1, 0.12, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 1, 1.5, 2, 
 const LINE_TYPE = [[/^triple|^thinThickThin/, "SLIM_THICK_SLIM"], [/^thinThick/, "SLIM_THICK"], [/^thickThin/, "THICK_SLIM"], [/^doubleWave/, "DOUBLEWAVE"], [/^wave/, "WAVE"],
   [/^double/, "DOUBLE_SLIM"], [/^dotDotDash/, "DASH_DOT_DOT"], [/^dotDash|^dashDot/, "DASH_DOT"], [/^dotted/, "DOT"], [/^dash/, "DASH"]];
 
-// Height of a "single" line in Word per point of font size, measured in Word (10 and 20 pt)
-const LINE = [[/^(맑은 고딕|Malgun Gothic)$/i, 1.725], [/^함초롬/, 1.688], [/^(바탕|굴림|돋움|궁서|HY|한양|Batang|Gulim|Dotum|Gungsuh)/i, 1.3],
-  [/^(Calibri|Aptos|Verdana)/i, 1.218], [/^Cambria/i, 1.17], [/^(Arial|Times New Roman)/i, 1.143], [/^Segoe UI/i, 1.33], [/^(Georgia|Courier New)/i, 1.13], [/^Tahoma/i, 1.205]];
-const HAN = /[\u1100-\u11ff\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff]/;
-// ponytail: fonts not measured count as 1.5 for Korean text and 1.2 for the rest; a document grid (w:docGrid type="lines") is ignored
+// Height of a "single" line in Word per point of font size, measured in Word (20 pt). Korean fonts take
+// 1.3 times the height in the font file (OS/2 usWinAscent + usWinDescent), others the height itself
+const KOREAN = [[/^(맑은 고딕|Malgun Gothic)/i, 1.73], [/^(함초롬|HCR |한컴 ?고딕|Hancom Gothic|한컴 ?산뜻돋움|Han Santteut)/i, 1.691], [/^(나눔고딕|NanumGothic)(?! ?코딩|Coding)/i, 1.496],
+  [/^(바탕|굴림|돋움|궁서|새굴림|HY|한양|Batang|Gulim|Dotum|Gungsuh|New Gulim)/i, 1.301], [/^휴먼명조/, 1.371], [/^휴먼(모음T|엑스포)/, 1.451], [/^휴먼옛체/, 1.375],
+  [/^휴먼편지체/, 1.512], [/^휴먼아미체/, 1.404], [/^휴먼매직체/, 1.305], [/^휴먼둥근헤드라인/, 1.355], [/^한컴 ?말랑말랑/, 1.679], [/^한컴 훈민정음/, 1.404], [/^Noto Sans (CJK )?KR/i, 1.882], [/^Noto Serif (CJK )?KR/i, 1.869]];
+const LATIN = [[/^(Calibri|Aptos|Candara|Constantia|Corbel|Impact)/i, 1.221], [/^(Cambria|Consolas)/i, 1.172], [/^(Arial|Times New Roman|Liberation|Helvetica)/i, 1.15], [/^Segoe UI/i, 1.331],
+  [/^Verdana/i, 1.216], [/^Tahoma/i, 1.207], [/^(Georgia|Courier New|Microsoft Sans Serif|Franklin Gothic)/i, 1.135], [/^Trebuchet/i, 1.161], [/^Century Gothic/i, 1.226], [/^Garamond/i, 1.125], [/^Comic Sans/i, 1.394],
+  [/^Palatino/i, 1.349], [/^Book Antiqua/i, 1.243], [/^Lucida Console/i, 1], [/^Open Sans/i, 1.361], [/^(SimSun|MS Gothic|MS Mincho|MS 明朝|MS ゴシック)/i, 1.297], [/^(Yu |游)/i, 1.674], [/^(Microsoft (YaHei|JhengHei)|PMingLiU)/i, 1.73]];
+const HAN = /[\u1100-\u11ff\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/;
+const DEFAULT_H = "맑은 고딕"; // what Word draws Korean text in when nothing names a font for it
+const look = (table, font) => table.find(([re]) => re.test(font))?.[1];
+// Word draws Korean text in Batang when the font is missing or has no Korean, in Malgun Gothic next to a few
+const koreanLine = (font = DEFAULT_H) => look(KOREAN, font) ?? (/^(Times New Roman|MS |Yu |游|Microsoft (YaHei|JhengHei))/i.test(font) ? 1.73 : 1.301);
+const latinLine = (font = DEFAULT_H) => look(KOREAN, font) ?? look(LATIN, font) ?? 1.2;
+// ponytail: other Latin fonts count as 1.2; a document grid (w:docGrid type="lines") is ignored
 function lineShape(b) {
-  const runs = b.runs.filter((r) => r.text);
+  let runs = b.runs.filter((r) => r.text?.trim());
+  if (!runs.length) runs = b.runs.filter((r) => r.text);
   let size = 0, line = 0;
-  for (const r of runs.length ? runs : [{ props: b.empty.props, text: "가" }]) {
-    const han = HAN.test(r.text), font = (han ? r.props.fontH || r.props.fontL : r.props.fontL || r.props.fontH) || "";
-    const s = r.props.size || 10;
+  for (const r of runs.length ? runs : [{ props: b.empty.props, text: "" }]) { // an empty line takes the Latin font
+    const { fontH, fontL = fontH, size: s = 10 } = r.props, han = HAN.test(r.text);
+    const latin = !han || [...r.text].some((c) => c.trim() && !HAN.test(c));
     size = Math.max(size, s);
-    line = Math.max(line, s * (LINE.find(([re]) => re.test(font))?.[1] ?? (han ? 1.5 : 1.2)));
+    line = Math.max(line, s * Math.max(han ? koreanLine(fontH) : 0, latin ? latinLine(fontL) : 0));
   }
   return { size, factor: line / size };
 }
@@ -846,7 +857,7 @@ class Header {
     return i;
   }
   char(r) {
-    const h = this.font(r.fontH || r.fontL), l = this.font(r.fontL || r.fontH);
+    const h = this.font(r.fontH || DEFAULT_H), l = this.font(r.fontL || r.fontH || DEFAULT_H);
     const size = Math.round((r.size || 10) * 100);
     // Hangul counts letter spacing in % of the font size
     const ratio = Math.min(200, Math.max(50, r.ratio || 100)), spacing = Math.min(50, Math.max(-50, Math.round(((r.spacing || 0) * HU * 100) / size)));
