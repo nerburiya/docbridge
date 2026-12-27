@@ -58,7 +58,6 @@ const copyStatic = {
       await cp(path.join(rhwp, "rhwp_bg.wasm"), path.join(dist, "rhwp_bg.wasm"));
       await cp(path.join(rhwp, "LICENSE"), path.join(dist, "licenses/rhwp/LICENSE"));
       await cp(path.join(rhwp, "notices"), path.join(dist, "licenses/rhwp/notices"), { recursive: true });
-      await cp(path.join(root, "samples"), path.join(dist, "samples"), { recursive: true });
     });
   },
 };

@@ -105,11 +105,13 @@ async function showPages(el, tab) {
 for (const view of ["blocks", "pages"]) $(`view-${view}`).addEventListener("click", () => { state.view = view; showSingle(); });
 
 // ---- PDF: the browser prints the pages ------------------------------------------
+// Tabs without pages of their own print the first that has them: the original HWP/HWPX, or the HWPX made from a DOCX
+const printable = (tab) => (hasPages(tab) ? tab : state.doc.tabs.find(hasPages));
 $("print").addEventListener("click", async () => {
-  const tab = tabByKey(state.active), run = pagesRun, sheets = $("sheets");
+  const shown = tabByKey(state.active), tab = printable(shown), run = pagesRun, sheets = $("sheets");
   const mine = pagesWorker ??= connect("./pages-worker.js");
   const urls = [], clear = () => { sheets.replaceChildren(); urls.forEach(URL.revokeObjectURL); };
-  const say = (at) => busy(true, `쪽을 그리는 중… ${at} 인쇄 창이 열리면 대상을 "PDF로 저장"으로 고르세요.`);
+  const say = (at) => busy(true, `쪽을 그리는 중… ${at} 인쇄 창이 열리면 대상을 "PDF로 저장"으로 고르세요.${shown.ext === "docx" ? " 한글 문서로 바꾼 모양이라 Word와 조금 다를 수 있습니다." : ""}`);
   say("처음 한 번은 약 12MB를 내려받습니다.");
   try {
     const pages = await mine.call("open", { bytes: tab.bytes });
@@ -191,14 +193,6 @@ $("file").addEventListener("change", async (e) => {
   if (f) await openFile(f.name, await f.arrayBuffer());
   e.target.value = "";
 });
-$("sample").addEventListener("change", async (e) => {
-  const name = e.target.value;
-  e.target.value = "";
-  if (!name) return;
-  const res = await fetch(`samples/${name}`);
-  if (!res.ok) { toast("샘플을 불러오지 못했습니다"); return; }
-  await openFile(name, await res.arrayBuffer());
-});
 for (const ev of ["dragenter", "dragover"]) document.addEventListener(ev, (e) => { e.preventDefault(); $("empty").classList.add("over"); });
 for (const ev of ["dragleave", "drop"]) document.addEventListener(ev, (e) => { e.preventDefault(); $("empty").classList.remove("over"); });
 document.addEventListener("drop", async (e) => {
@@ -231,7 +225,8 @@ function showSingle() {
   if (tab.ext === "docx") bits.push("쪽 모양은 Word에서 확인하세요");
   const pages = state.view === "pages" && hasPages(tab);
   if (pages && !tab.original) bits.push("한글에서 연 쪽 나눔과 조금 다를 수 있습니다");
-  $("views").hidden = $("print").hidden = !hasPages(tab);
+  $("views").hidden = !hasPages(tab);
+  $("print").hidden = !printable(tab);
   $("view-blocks").classList.toggle("on", !pages);
   $("view-pages").classList.toggle("on", pages);
   $("tabnote").textContent = bits.join(" · ");

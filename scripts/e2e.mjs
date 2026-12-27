@@ -121,7 +121,7 @@ const check = (ok, msg) => { console.log(`${ok ? "  ok  " : "  FAIL"} ${msg}`); 
 await page.goto(url);
 await page.waitForFunction(() => document.getElementById("ver").textContent.includes("kordoc"), { timeout: 60000 });
 
-const samples = await page.$$eval("#sample option", (os) => os.map((o) => o.value).filter(Boolean));
+const samples = (await readdir(path.join(root, "samples"))).filter((f) => /\.(hwpx?|docx)$/.test(f));
 let pageView = false;
 for (const sample of samples) {
   console.log(`\n${sample}`);
@@ -129,7 +129,7 @@ for (const sample of samples) {
   await mkdir(dl, { recursive: true });
   await cdp.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: dl });
 
-  await page.select("#sample", sample);
+  await (await page.$("#file")).uploadFile(path.join(root, "samples", sample));
   await page.waitForFunction((s) => document.getElementById("docname").textContent === s && document.getElementById("busy").hidden, { timeout: 60000 }, sample);
   await page.click("#mode-single");
 
@@ -150,7 +150,8 @@ for (const sample of samples) {
     }
     if (sample === "textbox-nested.hwpx" || sample.startsWith("licbyl")) {
       const nested = await page.$$eval("#pane td table, #pane th table", (ts) => ts.length);
-      check(t.key === "md" || nested > 0, `tab ${t.label}: ${nested} tables inside cells`);
+      check(t.key === "md" || nested > 0 || (t.key === "docx" && sample === "textbox-nested.hwpx"), // these sit in a text box, which kordoc reads from DOCX as text
+        `tab ${t.label}: ${nested} tables inside cells`);
     }
     if (sample === "pictures.hwpx" && t.key !== "md") {
       // stored without compression, as Hangul does with JPEG
@@ -161,6 +162,14 @@ for (const sample of samples) {
     // page view: right number of pages, the first one really drawn, only near ones drawn
     const hwp = /^hwpx?$/.test(t.key) || (t.key === "original" && !sample.endsWith(".docx"));
     check(await page.$eval("#views", (v) => !v.hidden) === hwp, `tab ${t.label}: page view ${hwp ? "offered" : "not offered"}`);
+    check(await page.$eval("#print", (b) => !b.hidden), `tab ${t.label}: PDF offered`);
+    if (sample === "sample.docx" && t.key === "original") { // no pages of its own: those of the HWPX made from it
+      await page.evaluate(() => { window.print = () => { window.asked = document.querySelectorAll("#sheets img").length; }; window.asked = 0; });
+      await page.click("#print");
+      const n = await page.waitForFunction(() => window.asked, { timeout: 60000 }).then((h) => h.jsonValue(), () => 0);
+      await page.evaluate(() => dispatchEvent(new Event("afterprint")));
+      check(n === 1, `tab ${t.label}: PDF of ${n} page`);
+    }
     if (hwp) {
       if (!pageView) {
         check(!served.some((u) => /pages-worker|\.wasm/.test(u)), "page view is not loaded before it is asked for");
@@ -361,7 +370,7 @@ for (const sample of samples) {
         const z = unzipSync(bytes), xml = strFromU8(z["Contents/section0.xml"]);
         // Hangul's body starts at top + header, so the two must add up to Word's top margin
         const m = /<hp:margin header="(\d+)" footer="(\d+)"[^>]* top="(\d+)" bottom="(\d+)"/.exec(xml);
-        const mar = /<w:pgMar [^>]*>/.exec(strFromU8(unzipSync(await readFile(path.join(dist, "samples", sample)))["word/document.xml"]))[0];
+        const mar = /<w:pgMar [^>]*>/.exec(strFromU8(unzipSync(await readFile(path.join(root, "samples", sample)))["word/document.xml"]))[0];
         const tw = (k) => +new RegExp(`w:${k}="(\\d+)"`).exec(mar)[1] * 5;
         // a header taller than its margin pushes the body: 720 + 4 lines of 13 pt
         // and so does the footer of notes.docx, by 4.6 pt (measured in Word). The bottom also gives up what the last line lacks (pageRest)
