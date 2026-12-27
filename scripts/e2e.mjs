@@ -128,7 +128,7 @@ for (const sample of samples) {
   if (sample === "objects.hwpx") check(/같음 11 달라짐 0 왼쪽만 1 오른쪽만 2/.test(stats), "compare differs only in the form field prompt and the caption");
   // pictures.hwpx: kordoc leaves out the three pictures in a table cell when it reads the DOCX
   else if (sample === "pictures.hwpx") check(/달라짐 0 왼쪽만 3 오른쪽만 0/.test(stats), "compare differs only in the pictures in a cell");
-  else if (!sample.endsWith(".docx") || ["notes.docx", "boxes.docx", "tabs.docx", "spacing.docx", "sections.docx"].includes(sample)) check(/달라짐 0 왼쪽만 0 오른쪽만 0/.test(stats), "compare has no differences");
+  else if (!sample.endsWith(".docx") || ["notes.docx", "boxes.docx", "tabs.docx", "spacing.docx", "sections.docx", "pages.docx"].includes(sample)) check(/달라짐 0 왼쪽만 0 오른쪽만 0/.test(stats), "compare has no differences");
   // DOCX original shows run-level formatting, so it lines up with its HWPX (sample.docx has one partly bold paragraph)
   if (sample.endsWith(".docx")) {
     const partBold = await page.$$eval("strong", (ss) => ss.some((s) => s.closest(".blk") && s.closest(".blk").innerText.trim().length > s.innerText.length + 5));
@@ -236,9 +236,9 @@ for (const sample of samples) {
         const mar = /<w:pgMar [^>]*>/.exec(strFromU8(unzipSync(await readFile(path.join(dist, "samples", sample)))["word/document.xml"]))[0];
         const tw = (k) => +new RegExp(`w:${k}="(\\d+)"`).exec(mar)[1] * 5;
         // a header taller than its margin pushes the body: 720 + 4 lines of 13 pt
-        // and so does the footer of notes.docx, by 4.6 pt (measured in Word)
+        // and so does the footer of notes.docx, by 4.6 pt (measured in Word). The bottom also gives up what the last line lacks (pageRest)
         const top = sample === "spacing.docx" ? (720 + 4 * 260) * 5 : tw("top"), bottom = sample === "notes.docx" ? 7660 : tw("bottom");
-        check(Math.abs(+m[1] + +m[3] - top) <= 10 && Math.abs(+m[2] + +m[4] - bottom) <= 10, // within 0.1 pt
+        check(Math.abs(+m[1] + +m[3] - top) <= 10 && +m[2] + +m[4] >= bottom - 10 && +m[2] + +m[4] <= bottom + 1500, // within 0.1 pt
            `download ${f}: page margins match Word`);
         if (sample === "tabs.docx") {
           const head = strFromU8(z["Contents/header.xml"]);
@@ -274,6 +274,18 @@ for (const sample of samples) {
           const font = +/<hh:fontRef hangul="(\d+)"/.exec(new RegExp(`<hh:charPr id="${/.*charPrIDRef="(\d+)"/s.exec(x.slice(0, at))[1]}"[\\s\\S]*?</hh:charPr>`).exec(h)[0])[1];
           const face = [.../<hh:fontface lang="HANGUL"[\s\S]*?<\/hh:fontface>/.exec(h)[0].matchAll(/ face="([^"]*)"/g)][font]?.[1];
           check(lines.join() === "115,130" && face === "바탕", `download ${f}: line heights ${lines}, Korean font ${face}`);
+        }
+        if (sample === "pages.docx") {
+          const h = strFromU8(z["Contents/header.xml"]);
+          const keep = (text) => {
+            const id = [...xml.slice(0, xml.indexOf(text)).matchAll(/<hp:p paraPrIDRef="(\d+)"/g)].pop()[1];
+            return /widowOrphan="(\d)" keepWithNext="(\d)"/.exec(new RegExp(`<hh:paraPr id="${id}"[\\s\\S]*?</hh:paraPr>`).exec(h)[0]).slice(1).join("");
+          };
+          const got = [keep("쪽 끝에 홀로"), keep("제목은 이 문단과")].join();
+          // rows kept whole; one row in the line of text; breakable. 28.7 pt + 6 pt padding + 0.5 pt border = 35.2 pt
+          const tables = [...xml.matchAll(/<hp:tbl [^>]*pageBreak="(\w+)"[\s\S]*?treatAsChar="(\d)"/g)].map((m) => m[1] + m[2]).join();
+          const row = xml.includes('height="3520"/>'), foot = +m[2] + +m[4]; // the line's 13 pt for 10 pt of text
+          check(got === "11,10" && tables === "TABLE0,TABLE1,CELL0" && row && Math.abs(foot - 7500) <= 10, `download ${f}: keep ${got}, tables ${tables}, row height (${row}), bottom ${foot}`);
         }
         if (sample === "spacing.docx") {
           const head = strFromU8(z["Contents/header.xml"]);

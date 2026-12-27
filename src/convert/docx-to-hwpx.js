@@ -93,6 +93,9 @@ function paraProps(pPr) {
     ilvl: num(kid(np, "w:ilvl"), "w:val"),
     pageBreak: on(kid(pPr, "w:pageBreakBefore")),
     wordWrap: on(kid(pPr, "w:wordWrap")),
+    widow: on(kid(pPr, "w:widowControl")), // on unless switched off
+    keepNext: on(kid(pPr, "w:keepNext")),
+    keepLines: on(kid(pPr, "w:keepLines")),
     contextual: on(kid(pPr, "w:contextualSpacing")),
     borders: kid(pPr, "w:pBdr") && readBorders(kid(pPr, "w:pBdr")),
     shade: readShade(pPr),
@@ -599,7 +602,7 @@ function readTable(tbl, ctx) {
   for (const [r, tr] of trs.entries()) {
     const trPr = kid(tr, "w:trPr");
     const rowDirect = { ...direct, ...readBorders(kid(kid(tr, "w:tblPrEx"), "w:tblBorders")) };
-    const row = { height: num(kid(trPr, "w:trHeight"), "w:val"), exact: kid(trPr, "w:trHeight")?.attrs["w:hRule"] === "exact", header: !!on(kid(trPr, "w:tblHeader")), cells: [] };
+    const row = { height: num(kid(trPr, "w:trHeight"), "w:val"), exact: kid(trPr, "w:trHeight")?.attrs["w:hRule"] === "exact", header: !!on(kid(trPr, "w:tblHeader")), whole: !!on(kid(trPr, "w:cantSplit")), cells: [] };
     let col = num(kid(trPr, "w:gridBefore"), "w:val") || 0;
     for (const tc of kids(tr, "w:tc")) {
       const tcPr = kid(tc, "w:tcPr");
@@ -826,11 +829,20 @@ function lineHeight(b) {
   return pp.lineRule === "exact" ? pp.line * HU : Math.max(one, pp.line * HU);
 }
 
-// Height of a header or footer in twips. ponytail: every paragraph counts as one line, wrapped ones come out short
-const storyHeight = (blocks) => blocks.reduce((sum, b) => sum + (b.kind === "p"
-  ? (b.pp.before || 0) + (b.pp.after || 0) + Math.max(lineHeight(b), ...b.runs.map((r) => (r.img && !r.img.anchor ? r.img.h : 0))) / HU
-  : b.rows.reduce((h, row) => h + (row.exact && row.height ? row.height
-    : Math.max(row.height || 0, ...row.cells.map((c) => (c.rowSpan > 1 ? 0 : c.margins.top + c.margins.bottom + storyHeight(c.blocks))))), 0)), 0);
+// Lines a paragraph takes in a cell. ponytail: letter widths are guessed (1 em Korean, 0.55 em the rest)
+const cellWidth = (t, c) => t.grid.slice(c.col, c.col + c.colSpan).reduce((a, b) => a + (b || 0), 0) - c.margins.left - c.margins.right; // twips
+const linesIn = (b, width) => b.runs.map((r) => r.text || "").join("").split("\n").reduce((n, s) =>
+  n + Math.max(1, Math.ceil(([...s].reduce((x, ch) => x + (HAN.test(ch) ? 1 : 0.55), 0) * lineShape(b).size * 20) / Math.max(width, 200))), 0);
+
+// Word adds the padding to a row height written in the file: the top one to an exact height, both and the border to a minimum
+const givenHeight = (r) => (r.height ? r.height + Math.max(0, ...r.cells.map((c) => (r.exact ? c.margins.top
+  : c.margins.top + c.margins.bottom + (c.edges.top?.type ? c.edges.top.sz * 2.5 : 0)))) : 0);
+
+// Height of a header or footer in twips. ponytail: a paragraph outside a table counts as one line, a wrapped one comes out short
+const storyHeight = (blocks, width) => blocks.reduce((sum, b) => sum + (b.kind === "p"
+  ? (b.pp.before || 0) + (b.pp.after || 0) + Math.max((lineHeight(b) / HU) * (width ? linesIn(b, width) : 1), ...b.runs.map((r) => (r.img && !r.img.anchor ? r.img.h / HU : 0)))
+  : b.rows.reduce((h, row) => h + (row.exact && row.height ? givenHeight(row)
+    : Math.max(givenHeight(row), ...row.cells.map((c) => (c.rowSpan > 1 ? 0 : c.margins.top + c.margins.bottom + storyHeight(c.blocks, cellWidth(b, c)))))), 0)), 0);
 
 // Word centres text in its line, Hangul puts the whole gap below it: half of that gap, in HWPUNIT
 function halfLead(pp, { size, factor }) {
@@ -904,14 +916,15 @@ class Header {
     const joined = boxed && (pp.joinNext || pp.joinPrev) ? 1 : 0;
     const tab = this.tab(pp.tabs);
     const breaks = pp.wordWrap === false ? "KEEP_WORD" : "BREAK_WORD"; // named the wrong way round: KEEP_WORD breaks between any two letters
-    const key = [align, breaks, heading, tab, fill, joined, gap("left"), gap("right"), gap("top"), gap("bottom"), m.intent, m.left, m.right, m.prev, m.next, ls.type, ls.value].join("|");
+    const keep = `widowOrphan="${pp.widow === false ? 0 : 1}" keepWithNext="${pp.keepNext ? 1 : 0}" keepLines="${pp.keepLines ? 1 : 0}"`;
+    const key = [align, breaks, keep, heading, tab, fill, joined, gap("left"), gap("right"), gap("top"), gap("bottom"), m.intent, m.left, m.right, m.prev, m.next, ls.type, ls.value].join("|");
     if (!this.paras.has(key)) {
       const id = this.paraNext++;
       const hm = (t, v) => `<hc:${t} value="${Math.round(v)}" unit="HWPUNIT"/>`;
       this.paras.set(key, `<hh:paraPr id="${id}" tabPrIDRef="${tab}" condense="0" fontLineHeight="0" snapToGrid="0" suppressLineNumbers="0" checked="0" textDir="AUTO">`
         + `<hh:align horizontal="${align}" vertical="BASELINE"/>`
         + (heading ? `<hh:heading type="OUTLINE" idRef="0" level="${heading - 1}"/>` : '<hh:heading type="NONE" idRef="0" level="0"/>')
-        + `<hh:breakSetting breakLatinWord="KEEP_WORD" breakNonLatinWord="${breaks}" widowOrphan="0" keepWithNext="0" keepLines="0" pageBreakBefore="0" lineWrap="BREAK"/>`
+        + `<hh:breakSetting breakLatinWord="KEEP_WORD" breakNonLatinWord="${breaks}" ${keep} pageBreakBefore="0" lineWrap="BREAK"/>`
         + '<hh:autoSpacing eAsianEng="0" eAsianNum="0"/>'
         + `<hh:margin>${hm("intent", m.intent)}${hm("left", m.left)}${hm("right", m.right)}${hm("prev", m.prev)}${hm("next", m.next)}</hh:margin>`
         + `<hh:lineSpacing type="${ls.type}" value="${Math.round(ls.value)}" unit="HWPUNIT"/>`
@@ -1048,7 +1061,13 @@ function writeBlocks(blocks, head, w, first = "") {
 
 // A one-row table around a picture cannot break. As a floating table that no longer fits the page,
 // Hangul moves it to the next one and lets the text after it run ahead; in the line, the text waits.
-const isFigure = (t) => t.rows.length === 1 && t.rows[0].cells.some((c) => c.blocks.some((b) => b.kind === "p" && b.runs.some((r) => r.img && !r.img.anchor)));
+const isFigure = (t) => t.rows.length === 1 && (keepsRows(t) || t.rows[0].cells.some((c) => c.blocks.some((b) => b.kind === "p" && b.runs.some((r) => r.img && !r.img.anchor))));
+
+// Lines of text in the fullest cell of a row
+const rowLines = (t, row) => Math.max(0, ...row.cells.map((c) => c.blocks.reduce((n, b) => n + (b.kind === "p" ? linesIn(b, cellWidth(t, c)) : 99), 0)));
+// Rows that must not break (w:cantSplit). Hangul has this for a whole table only, and clips a row taller than the page.
+// When the first row does not fit, it lets the text after the table run ahead, so that row may have one line at most
+const keepsRows = (t) => t.rows.every((r) => r.whole && rowLines(t, r) <= 20) && (t.rows.length === 1 || rowLines(t, t.rows[0]) <= 1);
 
 let tableId = 1000;
 function writeTable(t, head, maxW) {
@@ -1075,7 +1094,10 @@ function writeTable(t, head, maxW) {
   // Hangul lays the table out from the stored heights, so a row must already have room for its text and pictures
   const need = (c) => (c.rowSpan > 1 ? 0 : c.pad.top + c.pad.bottom + c.blocks.reduce((sum, b) => sum + (b.kind !== "p" ? 0
     : Math.max(lineShape(b).size * 100, ...b.runs.map((r) => (r.img && !r.img.anchor ? r.img.h * Math.min(1, inner(c) / r.img.w) : 0)))), 0));
-  const rowH = t.rows.map((r) => Math.round(r.exact && r.height ? r.height * HU : Math.max((r.height || 0) * HU, 1000, ...r.cells.map(need))));
+  const rowH = t.rows.map((r) => {
+    const given = givenHeight(r) * HU;
+    return Math.round(r.exact && given ? given : Math.max(given, 1000, ...r.cells.map(need)));
+  });
   const height = rowH.reduce((a, b) => a + b, 0);
   const rows = t.rows.map((row, r) => "<hp:tr>" + row.cells.map((c) => {
     const cw = span(c);
@@ -1086,7 +1108,7 @@ function writeTable(t, head, maxW) {
       + `<hp:cellSz width="${cw}" height="${rowH.slice(r, r + c.rowSpan).reduce((a, b) => a + b, 0)}"/>`
       + `<hp:cellMargin left="${c.pad.left}" right="${c.pad.right}" top="${c.pad.top}" bottom="${c.pad.bottom}"/></hp:tc>`;
   }).join("") + "</hp:tr>").join("");
-  return `<hp:tbl id="${++tableId}" zOrder="0" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="CELL" repeatHeader="${t.rows[0]?.header ? 1 : 0}" rowCnt="${t.rows.length}" colCnt="${t.cols}" cellSpacing="0" borderFillIDRef="2" noShading="0">`
+  return `<hp:tbl id="${++tableId}" zOrder="0" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="${keepsRows(t) ? "TABLE" : "CELL"}" repeatHeader="${t.rows[0]?.header ? 1 : 0}" rowCnt="${t.rows.length}" colCnt="${t.cols}" cellSpacing="0" borderFillIDRef="2" noShading="0">`
     + `<hp:sz width="${width}" widthRelTo="ABSOLUTE" height="${height}" heightRelTo="ABSOLUTE" protect="0"/>`
     + `<hp:pos treatAsChar="${isFigure(t) ? 1 : 0}"` + ' affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="' + t.align + '" vertOffset="0" horzOffset="0"/>'
     + '<hp:outMargin left="0" right="0" top="0" bottom="' + (t.gap || 0) * HU + '"/><hp:inMargin left="510" right="510" top="141" bottom="141"/>'
@@ -1101,6 +1123,12 @@ function plainText(blocks) {
 const emptyPara = () => ({ kind: "p", pp: {}, runs: [], heading: 0, empty: { props: {} } });
 const PAGE_FMT = { decimalEnclosedCircle: "CIRCLED_DIGIT", ganada: "HANGUL_SYLLABLE", chosung: "HANGUL_JAMO", upperLetter: "LATIN_CAPITAL", lowerLetter: "LATIN_SMALL", upperRoman: "ROMAN_CAPITAL", lowerRoman: "ROMAN_SMALL" };
 
+// What Word needs at the foot of a page for a line beyond its text, in twips. Spacing above single may hang over
+const pageRest = (b) => {
+  const { size, factor } = lineShape(b);
+  return Math.max(0, Math.min(lineHeight(b), /exact|atLeast/.test(b.pp.lineRule) ? Infinity : size * factor * 100) - size * 100) / HU;
+};
+
 function writeSection(s, skeleton, head, carried) {
   const p = { ...s.page };
   // A header or footer taller than its margin pushes the body away in Word and runs into it in Hangul.
@@ -1109,6 +1137,10 @@ function writeSection(s, skeleton, head, carried) {
     const tall = Math.max(0, ...s.hf.filter((h) => h.kind === kind).map((h) => p[kind] + storyHeight(h.blocks)));
     p[side] = p[side] < 0 ? -p[side] : Math.round(Math.max(p[side], tall));
   }
+  // Word fits a line on the page if its whole height fits, Hangul if its text does: take the difference off the body.
+  // ponytail: the middle value of the section's paragraphs and table rows (whole in both), exact only where all lines are alike
+  const rests = s.blocks.flatMap((b) => (b.kind === "p" ? pageRest(b) : b.rows.map(() => 0))).sort((a, b) => a - b);
+  p.bottom += Math.round(rests[rests.length >> 1] || 0);
   const [pw, ph] = p.landscape ? [Math.min(p.w, p.h), Math.max(p.w, p.h)] : [p.w, p.h];
   // Hangul's body starts at top + header: "top" is paper to header, "header" is header to body
   const top = Math.min(p.header, p.top), bottom = Math.min(p.footer, p.bottom);
