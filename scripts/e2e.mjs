@@ -237,7 +237,8 @@ for (const sample of samples) {
         const tw = (k) => +new RegExp(`w:${k}="(\\d+)"`).exec(mar)[1] * 5;
         // a header taller than its margin pushes the body: 720 + 4 lines of 13 pt
         // and so does the footer of notes.docx, by 4.6 pt (measured in Word). The bottom also gives up what the last line lacks (pageRest)
-        const top = sample === "spacing.docx" ? (720 + 4 * 260) * 5 : tw("top"), bottom = sample === "notes.docx" ? 7660 : tw("bottom");
+        // the cover of sections.docx has no header, but its default indent disagrees with itself (10/100 of a letter, 2 pt), which makes Word keep a line for one
+        const top = sample === "spacing.docx" ? (720 + 4 * 260) * 5 : sample === "sections.docx" ? 851 * 5 + 1301 : tw("top"), bottom = sample === "notes.docx" ? 7660 : tw("bottom");
         check(Math.abs(+m[1] + +m[3] - top) <= 10 && +m[2] + +m[4] >= bottom - 10 && +m[2] + +m[4] <= bottom + 1500, // within 0.1 pt
            `download ${f}: page margins match Word`);
         if (sample === "tabs.docx") {
@@ -298,8 +299,10 @@ for (const sample of samples) {
           const letters = /<hh:spacing hangul="-5"/.test(run("좁힌")) && /<hh:spacing hangul="10"/.test(run("넓힌")) && /<hh:ratio hangul="80"/.test(run("줄인"));
           const breaks = /breakNonLatinWord="KEEP_WORD"/.test(para("한글과 워드는")) && /breakNonLatinWord="BREAK_WORD"/.test(para("어절 단위"));
           const pages = [at("쪽 나눔 뒤"), at("구역 뒤")].every((i) => /^[^>]*pageBreak="1"/.test(paras[i])) && (xml.match(/ pageBreak="1"/g) || []).length === 2;
-          const space = [prev("자동 간격 문단"), prev("쪽 나눔 뒤"), prev("구역 뒤")].join(); // 14 pt less the 10 before it; dropped; kept
-          check(letters && breaks && pages && space === "400,0,2400", `download ${f}: letter spacing and width (${letters}), word breaking (${breaks}), page and section breaks (${pages}), space before (${space})`);
+          // 14 pt, all of it after the paragraph above, where it goes away at the end of a page; dropped; kept
+          const above = +/<hc:next value="(\d+)"/.exec(shape("paraPr", /paraPrIDRef="(\d+)"/.exec(paras[at("자동 간격 문단") - 1])[1]))[1];
+          const space = [above, prev("자동 간격 문단"), prev("쪽 나눔 뒤"), prev("구역 뒤")].join();
+          check(letters && breaks && pages && space === "1400,0,0,2400", `download ${f}: letter spacing and width (${letters}), word breaking (${breaks}), page and section breaks (${pages}), spacing (${space})`);
         }
         if (sample === "notes.docx") {
           const header = /<hp:header [^>]*applyPageType="BOTH">(?:(?!<\/hp:header>)[\s\S])*2026년 사업 보고서/.test(xml);

@@ -81,6 +81,7 @@ function paraProps(pPr) {
     align: JC[val(kid(pPr, "w:jc"))],
     left: num(ind, "w:left") ?? num(ind, "w:start"),
     right: num(ind, "w:right") ?? num(ind, "w:end"),
+    inLetters: ind && ["left", "right", "firstLine", "hanging"].map((k) => [num(ind, `w:${k}Chars`), num(ind, `w:${k}`) || 0]).filter(([n]) => n),
     first: hanging != null ? -hanging : num(ind, "w:firstLine"),
     before: num(sp, "w:before"),
     after: num(sp, "w:after"),
@@ -689,6 +690,12 @@ function readBody(el, ctx) {
       }
     }
   }
+  // Word drops the space before a paragraph that starts a page, Hangul only the space after one that ends a page
+  const plain = (b) => b.kind === "p" && !b.pp.borders && !b.pp.shade;
+  for (let i = 1; i < out.length; i++) {
+    const a = out[i - 1], b = out[i];
+    if (plain(a) && plain(b) && !b.pageBreak && b.pp.before) { a.pp.after = (a.pp.after || 0) + b.pp.before; b.pp.before = 0; }
+  }
   return out;
 }
 
@@ -781,7 +788,13 @@ export function readDocx(bytes) {
   }
   for (const s of sections) if (s.blocks[0]) s.blocks[0].pageBreak = false; // the section itself starts the page
   const tabStep = num(kid(settings && kid(parseXml(settings), "w:settings"), "w:defaultTabStop"), "w:val") || 720;
-  return { sections, blocks, warnings, tabStep, skipped: ctx.skipped, rotated: ctx.rotated, file: (n) => z[n] };
+  // When an indent among the defaults is given both in letters (1/100) and as a length, and the two disagree,
+  // Word keeps room for a header and a footer that are not there: one empty default paragraph each
+  const base = resolveStyle(ctx.styles.styles, ctx.styles.defaultP), pp = mergeP(ctx.styles.defaults.p, base.p);
+  const letter = ({ ...ctx.styles.defaults.r, ...base.r }.size || 10) / 5; // twips per 1/100
+  const bare = [ctx.styles.defaults.p, base.p].some((x) => x.inLetters?.some(([n, len]) => Math.abs(n * letter - len) > 1))
+    ? { kind: "p", pp: { ...pp, before: pp.beforeAuto ? 0 : pp.before, after: pp.afterAuto ? 280 : pp.after }, runs: [], empty: { props: { ...ctx.styles.defaults.r, ...base.r } } } : null;
+  return { sections, blocks, bare, warnings, tabStep, skipped: ctx.skipped, rotated: ctx.rotated, file: (n) => z[n] };
 }
 
 // ---------- HWPX writing ----------
@@ -1129,12 +1142,13 @@ const pageRest = (b) => {
   return Math.max(0, Math.min(lineHeight(b), /exact|atLeast/.test(b.pp.lineRule) ? Infinity : size * factor * 100) - size * 100) / HU;
 };
 
-function writeSection(s, skeleton, head, carried) {
+function writeSection(s, skeleton, head, carried, bare) {
   const p = { ...s.page };
   // A header or footer taller than its margin pushes the body away in Word and runs into it in Hangul.
   // A negative margin in Word means: do not push
   for (const [side, kind] of [["top", "header"], ["bottom", "footer"]]) {
-    const tall = Math.max(0, ...s.hf.filter((h) => h.kind === kind).map((h) => p[kind] + storyHeight(h.blocks)));
+    const stories = s.hf.filter((h) => h.kind === kind).map((h) => h.blocks);
+    const tall = Math.max(0, ...(stories.length || !bare ? stories : [[bare]]).map((b) => p[kind] + storyHeight(b)));
     p[side] = p[side] < 0 ? -p[side] : Math.round(Math.max(p[side], tall));
   }
   // Word fits a line on the page if its whole height fits, Hangul if its text does: take the difference off the body.
@@ -1177,7 +1191,7 @@ export async function docxToHwpx(bytes) {
     .replace(/ tabStop="\d+"/, ` tabStop="${doc.tabStep * HU * 2}" tabStopVal="${doc.tabStep * HU}" tabStopUnit="HWPUNIT"`);
   const carried = new Set(); // headers and footers Hangul would go on using
   const files = doc.sections.map((s) => {
-    const body = writeSection(s, skeleton, head, carried);
+    const body = writeSection(s, skeleton, head, carried, doc.bare);
     return sec.replace(/(<hs:sec[^>]*>)[\s\S]*(<\/hs:sec>)/, (_, a, b) => `${a}${body}${b}`);
   });
 
