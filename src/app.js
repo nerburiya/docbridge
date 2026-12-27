@@ -1,28 +1,34 @@
 import { blocksHtml } from "./render/blocks-html.js";
 
 const $ = (id) => document.getElementById(id);
-const state = { doc: null, active: "original", mode: "single", urls: [], diff: null, diffCursor: -1 };
+const state = { doc: null, active: "original", mode: "single", view: "blocks", urls: [], diff: null, diffCursor: -1 };
 
 // ---- worker RPC -------------------------------------------------------------
-const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
-const pending = new Map();
-let seq = 0;
-worker.onmessage = (ev) => {
-  const m = ev.data;
-  if (m.ready) { $("ver").textContent = `· kordoc ${m.version}`; return; }
-  const p = pending.get(m.id);
-  if (!p) return;
-  pending.delete(m.id);
-  m.ok ? p.resolve(m.result) : p.reject(new Error(m.error));
-};
-worker.onerror = (e) => toast("작업 스레드 오류: " + (e.message || e));
-function call(cmd, payload, transfer = []) {
-  const id = ++seq;
-  return new Promise((resolve, reject) => {
-    pending.set(id, { resolve, reject });
-    worker.postMessage({ id, cmd, ...payload }, transfer);
+function connect(file) {
+  const worker = new Worker(new URL(file, import.meta.url), { type: "module" });
+  const pending = new Map();
+  let seq = 0;
+  worker.onmessage = (ev) => {
+    const m = ev.data;
+    if (m.ready) { $("ver").textContent = `· kordoc ${m.version}`; return; }
+    const p = pending.get(m.id);
+    if (!p) return;
+    pending.delete(m.id);
+    m.ok ? p.resolve(m.result) : p.reject(new Error(m.error));
+  };
+  worker.onerror = (e) => {
+    const err = new Error("작업 스레드 오류: " + (e.message || "불러오지 못했습니다"));
+    toast(err.message);
+    for (const p of pending.values()) p.reject(err);
+    pending.clear();
+  };
+  const call = (cmd, payload, transfer = []) => new Promise((resolve, reject) => {
+    pending.set(++seq, { resolve, reject });
+    worker.postMessage({ id: seq, cmd, ...payload }, transfer);
   });
+  return { call, stop: () => worker.terminate() };
 }
+const { call } = connect("./worker.js");
 
 // ---- ui helpers --------------------------------------------------------------
 let toastTimer;
@@ -34,7 +40,7 @@ function toast(msg) {
 const busy = (on, text = "변환 중…") => { $("busy").hidden = !on; $("busytext").textContent = text; };
 const tabByKey = (k) => state.doc?.tabs.find((t) => t.key === k);
 const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
-function releaseUrls() { state.urls.forEach(URL.revokeObjectURL); state.urls = []; }
+function releaseUrls() { stopPages(); state.urls.forEach(URL.revokeObjectURL); state.urls = []; }
 
 function renderInto(el, tab) {
   if (!tab) { el.innerHTML = ""; return; }
@@ -42,6 +48,61 @@ function renderInto(el, tab) {
   if (tab.key === "md") { el.innerHTML = `<pre>${esc(tab.text)}</pre>`; return; }
   el.innerHTML = blocksHtml(tab.blocks, state.urls) || `<p class="muted">내용이 없습니다</p>`;
 }
+
+// ---- page view (rhwp) ----------------------------------------------------------
+const hasPages = (tab) => /^hwpx?$/.test(tab.ext) && !!tab.bytes;
+let pagesWorker = null; // started on first use
+let pagesRun = 0;       // a newer view makes older answers void
+let pagesSeen = null;
+function stopPages() { pagesRun++; pagesSeen?.disconnect(); pagesSeen = null; }
+
+async function showPages(el, tab) {
+  const run = pagesRun;
+  const mine = pagesWorker ??= connect("./pages-worker.js");
+  const fail = (e) => {
+    // WASM may be broken after an error, and a failed download is worth another try
+    mine.stop();
+    if (pagesWorker === mine) pagesWorker = null;
+    if (run !== pagesRun) return;
+    stopPages();
+    el.classList.remove("pages");
+    el.innerHTML = `<p class="error">쪽 모양을 그리지 못했습니다: ${esc(e.message)}</p>`;
+  };
+  el.innerHTML = `<p class="muted">쪽 모양을 준비하는 중… 처음 한 번은 약 12MB를 내려받습니다.</p>`;
+  let pages;
+  try { pages = await mine.call("open", { bytes: tab.bytes }); } catch (e) { return fail(e); }
+  $("view-pages").textContent = "쪽 모양";
+  if (run !== pagesRun) return;
+  $("tabnote").textContent += ` · ${pages.length}쪽`;
+  el.innerHTML = "";
+  el.scrollTop = 0;
+  // As pictures: nothing inside a document's SVG can run or load
+  const imgs = pages.map((p, i) => {
+    const img = new Image(Math.round(p.width), Math.round(p.height));
+    img.alt = `${i + 1}쪽`;
+    el.append(img);
+    return img;
+  });
+  // ponytail: drawn pages stay in memory, drop far ones if very long documents get heavy
+  const draw = async (i) => {
+    const img = imgs[i];
+    if (!img || img.dataset.drawn) return;
+    img.dataset.drawn = "1";
+    try {
+      const svg = await mine.call("page", { i });
+      if (run !== pagesRun) return;
+      const u = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+      state.urls.push(u);
+      img.src = u;
+    } catch (e) { fail(e); }
+  };
+  pagesSeen = new IntersectionObserver((es) => {
+    for (const e of es) if (e.isIntersecting) { const i = imgs.indexOf(e.target); draw(i); draw(i + 1); }
+  });
+  imgs.forEach((img) => pagesSeen.observe(img));
+}
+
+for (const view of ["blocks", "pages"]) $(`view-${view}`).addEventListener("click", () => { state.view = view; showSingle(); });
 
 // ---- open --------------------------------------------------------------------
 async function openFile(name, buffer) {
@@ -103,6 +164,12 @@ function showSingle() {
   else if (tab.key !== "md") bits.push("변환한 파일을 다시 읽은 결과");
   if (tab.note) bits.push(tab.note);
   if (tab.ms) bits.push(`${tab.ms}ms`);
+  if (tab.ext === "docx") bits.push("쪽 모양은 Word에서 확인하세요");
+  const pages = state.view === "pages" && hasPages(tab);
+  if (pages && !tab.original) bits.push("한글에서 연 쪽 나눔과 조금 다를 수 있습니다");
+  $("views").hidden = !hasPages(tab);
+  $("view-blocks").classList.toggle("on", !pages);
+  $("view-pages").classList.toggle("on", pages);
   $("tabnote").textContent = bits.join(" · ");
   const dl = $("download");
   dl.disabled = !tab.bytes;
@@ -110,7 +177,8 @@ function showSingle() {
   const w = $("warnings");
   w.hidden = !(tab.warnings && tab.warnings.length);
   w.innerHTML = (tab.warnings || []).slice(0, 8).map((x) => `<li>${esc(x)}</li>`).join("");
-  renderInto($("pane"), tab);
+  $("pane").classList.toggle("pages", pages);
+  pages ? showPages($("pane"), tab) : renderInto($("pane"), tab);
 }
 
 $("download").addEventListener("click", () => {

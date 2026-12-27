@@ -59,6 +59,10 @@
         <nav id="tabs" class="tabs" role="tablist"></nav>
         <div class="toolbar">
           <span id="tabnote" class="muted"></span>
+          <div id="views" class="modes" role="group" aria-label="미리보기 방식">
+            <button id="view-blocks" class="seg on" type="button">구조</button>
+            <button id="view-pages" class="seg" type="button" title="처음 한 번 약 12MB를 내려받습니다. 문서는 서버로 보내지 않습니다">쪽 모양 (처음 한 번 12MB)</button>
+          </div>
           <button id="download" class="btn" type="button">내려받기</button>
         </div>
         <ul id="warnings" class="warnings" hidden></ul>
@@ -87,6 +91,7 @@
 
   <footer class="foot muted">
     미리보기는 문서 구조(글·표·목록·그림) 기준이며, 쪽 배치와 글꼴은 한글·Word와 다를 수 있습니다.
+    HWP·HWPX의 "쪽 모양"은 <a href="https://github.com/edwardkim/rhwp">rhwp</a>로 그립니다(<a href="licenses/rhwp/LICENSE">라이선스</a>, <a href="licenses/rhwp/notices/THIRD_PARTY_LICENSES.md">포함된 오픈소스</a>).
     <span id="ver"></span>
   </footer>
 

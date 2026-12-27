@@ -16,7 +16,9 @@
 - **나란히 비교**: 두 탭을 좌우로 띄우고, 글 내용을 줄 단위로 맞대어 같음 · 달라짐 · 한쪽에만 있음을 색으로 표시합니다(서식 차이는 세지 않습니다). 스크롤이 함께 움직이고 "다음 차이"로 건너뛸 수 있습니다.
 - **내려받기**: 탭마다 그 형식의 파일로 저장합니다.
 
-미리보기는 문서 구조(글 · 표 · 목록 · 그림) 기준입니다. 쪽 배치와 글꼴까지 똑같이 보여 주지는 않습니다.
+- **쪽 모양 보기**: HWP · HWPX 탭에서 "쪽 모양"을 누르면 쪽 배치와 글꼴까지 그려 보여 줍니다. 처음 누를 때 한 번 약 12MB를 내려받습니다.
+
+기본 미리보기는 문서 구조(글 · 표 · 목록 · 그림) 기준입니다. DOCX의 쪽 배치는 Word에서 확인하세요.
 
 ## 로컬에서 실행
 
@@ -38,7 +40,7 @@ npm test         # 헤드리스 Chrome으로 전체 흐름 시험 (빌드 후 �
 2. 저장소의 **Settings → Pages → Build and deployment → Source**를 **GitHub Actions**로 바꿉니다.
 3. `main`에 푸시하면 `.github/workflows/pages.yml`이 빌드해서 배포합니다. 주소는 `https://<계정>.github.io/<저장소>/`입니다.
 
-배포 결과물은 약 7MB입니다(대부분 작업 스레드의 kordoc). GitHub Pages 한도(사이트 1GB, 월 대역폭 100GB 소프트 한도) 안에 넉넉히 들어갑니다.
+배포 결과물은 약 42MB입니다(rhwp WASM 30MB, 오픈소스 고지 5MB, kordoc 7MB). 처음 열 때 받는 양은 압축해서 약 2MB이고, rhwp는 "쪽 모양"을 누를 때만 받습니다. GitHub Pages 한도(사이트 1GB, 월 대역폭 100GB 소프트 한도) 안에 넉넉히 들어갑니다.
 GitHub Pages는 상업용 서비스 운영에는 쓸 수 없으니, 유료화할 계획이면 다른 정적 호스팅으로 옮기세요.
 
 ## 폴더 구조
@@ -47,6 +49,7 @@ GitHub Pages는 상업용 서비스 운영에는 쓸 수 없으니, 유료화할
 src/
   index.html, style.css, app.js   화면 (탭, 비교, 내려받기)
   worker.js                       문서 처리 (Web Worker 안에서 kordoc 실행)
+  pages-worker.js                 쪽 모양 그리기 (rhwp WASM)
   convert/docx-writer.js          kordoc 구조 → DOCX (docx 라이브러리)
   render/blocks-html.js           kordoc 구조 → 미리보기 HTML
 shims/                            kordoc을 브라우저에서 돌리기 위한 Node 모듈 대체품
@@ -59,6 +62,7 @@ CLAUDE.md                         Claude Code용 프로젝트 안내
 ## 사용한 오픈소스
 
 - [kordoc](https://github.com/chrisryugj/kordoc) (MIT) — HWP · HWPX · DOCX 읽기, HWPX 쓰기, 문서 비교
+- [rhwp](https://github.com/edwardkim/rhwp) (MIT) — HWP · HWPX 쪽 모양 그리기. 안에 든 오픈소스 고지는 배포 결과물의 `licenses/rhwp/`에 있습니다
 - [docx](https://github.com/dolanmiu/docx) (MIT) — DOCX 쓰기
 - [fflate](https://github.com/101arrowz/fflate), [pako](https://github.com/nodeca/pako) — 브라우저용 압축 해제
 

@@ -28,8 +28,11 @@ const CHROME = process.env.CHROME_PATH || [
 if (!CHROME) { console.error("Chrome not found. Set CHROME_PATH."); process.exit(2); }
 if (!existsSync(path.join(dist, "index.html"))) { console.error("dist/ is missing. Run npm run build first."); process.exit(2); }
 
-const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
+const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".wasm": "application/wasm" };
+const served = [];
 const server = http.createServer(async (req, res) => {
+  served.push(req.url);
+  if (req.url.endsWith(".wasm") && served.filter((u) => u === req.url).length === 1) { res.writeHead(503).end(); return; } // the first download fails
   const p = path.join(dist, decodeURIComponent(new URL(req.url, "http://x").pathname).replace(/\/$/, "/index.html"));
   if (!p.startsWith(dist)) { res.writeHead(403).end(); return; }
   let body;
@@ -56,6 +59,7 @@ await page.goto(url);
 await page.waitForFunction(() => document.getElementById("ver").textContent.includes("kordoc"), { timeout: 60000 });
 
 const samples = await page.$$eval("#sample option", (os) => os.map((o) => o.value).filter(Boolean));
+let pageView = false;
 for (const sample of samples) {
   console.log(`\n${sample}`);
   const dl = path.join(out, sample.replace(/\W+/g, "_"));
@@ -77,6 +81,35 @@ for (const sample of samples) {
       check(shown === 5, `tab ${t.label}: shows ${shown} of 5 pictures`);
     }
     if (shots) await page.screenshot({ path: path.join(out, `${sample}-${t.key}.png`), fullPage: true });
+    // page view: right number of pages, the first one really drawn, only near ones drawn
+    const hwp = t.key === "hwpx" || (t.key === "original" && !sample.endsWith(".docx"));
+    check(await page.$eval("#views", (v) => !v.hidden) === hwp, `tab ${t.label}: page view ${hwp ? "offered" : "not offered"}`);
+    if (hwp) {
+      if (!pageView) {
+        check(!served.some((u) => /pages-worker|\.wasm/.test(u)), "page view is not loaded before it is asked for");
+        await page.click("#view-pages");
+        check(await page.waitForSelector("#pane .error", { timeout: 30000 }).then(() => true, () => false), "a failed download is reported, the next click tries again");
+        pageView = true;
+      }
+      await page.click("#view-pages");
+      await page.waitForFunction(() => document.querySelector("#pane .error") || document.querySelector("#pane img")?.naturalWidth, { timeout: 60000 });
+      const p = await page.evaluate(async () => {
+        const imgs = [...document.querySelectorAll("#pane img")], c = new OffscreenCanvas(400, 560).getContext("2d");
+        if (!imgs.length) return { error: document.getElementById("pane").innerText };
+        await imgs[0].decode(); // the pictures inside the page
+        c.fillStyle = "#fff"; c.fillRect(0, 0, 400, 560); c.drawImage(imgs[0], 0, 0, 400, 560);
+        const ink = c.getImageData(0, 0, 400, 560).data.filter((v, i) => i % 4 === 0 && v < 200).length;
+        return { n: imgs.length, drawn: imgs.filter((i) => i.dataset.drawn).length, ink, wide: imgs.map((i) => i.width > i.height).indexOf(true) };
+      });
+      const want = t.key === "original" ? { "licbyl-18010101.hwpx": 6, "sections.hwpx": 7, "tabs.hwpx": 1, "pictures.hwpx": 1 }[sample] : undefined; // pages in Hangul
+      check(!p.error && p.ink > 50 && (want ? p.n === want : p.n > 0) && p.drawn <= 3 && (sample !== "sections.hwpx" || t.key !== "original" || p.wide === 5), `tab ${t.label}: page view ${p.error || `${p.n} pages, ${p.drawn} drawn, ${p.ink} dark dots`}`);
+      if (p.n > 3) {
+        await page.$eval("#pane", (el) => { el.scrollTop = el.scrollHeight; });
+        check(await page.waitForFunction(() => [...document.querySelectorAll("#pane img")].at(-1).naturalWidth, { timeout: 10000 }).then(() => true, () => false), `tab ${t.label}: last page drawn after scrolling`);
+      }
+      if (shots) await page.screenshot({ path: path.join(out, `${sample}-${t.key}-pages.png`) });
+      await page.click("#view-blocks");
+    }
     if (t.key !== "original") {
       const saved = async () => (await readdir(dl)).filter((f) => !/\.(crdownload|tmp)$/.test(f)).length;
       const before = await saved();

@@ -10,6 +10,7 @@
     "test": "node scripts/e2e.mjs"
   },
   "dependencies": {
+    "@rhwp/core": "0.9.3",
     "buffer": "^6.0.3",
     "docx": "^9.17.0",
     "events": "^3.3.0",
