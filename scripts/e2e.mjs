@@ -94,15 +94,15 @@ for (const sample of samples) {
       await page.click("#view-pages");
       await page.waitForFunction(() => document.querySelector("#pane .error") || document.querySelector("#pane img")?.naturalWidth, { timeout: 60000 });
       const p = await page.evaluate(async () => {
-        const imgs = [...document.querySelectorAll("#pane img")], c = new OffscreenCanvas(400, 560).getContext("2d");
+        const imgs = [...document.querySelectorAll("#pane img")], c = new OffscreenCanvas(800, 1130).getContext("2d");
         if (!imgs.length) return { error: document.getElementById("pane").innerText };
         await imgs[0].decode(); // the pictures inside the page
-        c.fillStyle = "#fff"; c.fillRect(0, 0, 400, 560); c.drawImage(imgs[0], 0, 0, 400, 560);
-        const ink = c.getImageData(0, 0, 400, 560).data.filter((v, i) => i % 4 === 0 && v < 200).length;
+        c.fillStyle = "#fff"; c.fillRect(0, 0, 800, 1130); c.drawImage(imgs[0], 0, 0);
+        const ink = c.getImageData(0, 0, 800, 1130).data.filter((v, i) => i % 4 === 0 && v < 250).length; // 0 when blank; only a few where there is no Korean font (GitHub)
         return { n: imgs.length, drawn: imgs.filter((i) => i.dataset.drawn).length, ink, wide: imgs.map((i) => i.width > i.height).indexOf(true) };
       });
       const want = t.key === "original" ? { "licbyl-18010101.hwpx": 6, "sections.hwpx": 7, "tabs.hwpx": 1, "pictures.hwpx": 1 }[sample] : undefined; // pages in Hangul
-      check(!p.error && p.ink > 50 && (want ? p.n === want : p.n > 0) && p.drawn <= 3 && (sample !== "sections.hwpx" || t.key !== "original" || p.wide === 5), `tab ${t.label}: page view ${p.error || `${p.n} pages, ${p.drawn} drawn, ${p.ink} dark dots`}`);
+      check(!p.error && p.ink > 0 && (want ? p.n === want : p.n > 0) && p.drawn <= 3 && (sample !== "sections.hwpx" || t.key !== "original" || p.wide === 5), `tab ${t.label}: page view ${p.error || `${p.n} pages, ${p.drawn} drawn, ${p.ink} dots`}`);
       if (p.n > 3) {
         await page.$eval("#pane", (el) => { el.scrollTop = el.scrollHeight; });
         check(await page.waitForFunction(() => [...document.querySelectorAll("#pane img")].at(-1).naturalWidth, { timeout: 10000 }).then(() => true, () => false), `tab ${t.label}: last page drawn after scrolling`);
