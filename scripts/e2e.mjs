@@ -15,6 +15,7 @@ import puppeteer from "puppeteer-core";
 import { parse, validateHwpx } from "kordoc";
 import { unzipSync, zipSync, strFromU8, strToU8 } from "fflate";
 import { compareBlocks } from "../src/compare.js";
+import { docxToHwpx } from "../src/convert/docx-to-hwpx.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dist = path.join(root, "dist");
@@ -76,6 +77,26 @@ const check = (ok, msg) => { console.log(`${ok ? "  ok  " : "  FAIL"} ${msg}`); 
   for (const [name, [a, b, want]] of Object.entries(cases)) {
     const got = compareBlocks(a, b).pairs.filter((d) => d.type !== "unchanged").map((d) => `${d.type} ${d.a} ${d.b}`).join(", ");
     check(got === want, `compare tables, ${name}: ${got}`);
+  }
+}
+
+// Where a row with a minimum height does not fit, Word starts it on the next page (page of 700 pt, lines of 26 pt)
+{
+  const line = (t) => `<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="520" w:lineRule="exact"/></w:pPr><w:r><w:t>${t}</w:t></w:r></w:p>`;
+  const row = (t, h) => `<w:tr><w:trPr><w:trHeight w:val="${h}"/></w:trPr><w:tc><w:tcPr><w:tcW w:w="9000" w:type="dxa"/></w:tcPr>${line(t)}${line(t)}</w:tc></w:tr>`;
+  const run = async (lines, heights) => {
+    const side = (s) => `<w:${s} w:val="dotted" w:sz="8" w:color="000000"/>`;
+    const body = line("글").repeat(lines) + `<w:tbl><w:tblPr><w:tblBorders>${["top", "left", "bottom", "right", "insideH"].map(side).join("")}</w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid>`
+      + heights.map((h, i) => row(`행${i}`, h)).join("") + "</w:tbl>" + line("끝")
+      + '<w:sectPr><w:pgSz w:w="11000" w:h="16000"/><w:pgMar w:top="1000" w:bottom="1000" w:left="1000" w:right="1000" w:header="0" w:footer="0"/></w:sectPr>';
+    const { data } = await docxToHwpx(zipSync({ "word/document.xml": strToU8(`<w:document><w:body>${body}</w:body></w:document>`) }));
+    const z = unzipSync(data), xml = strFromU8(z["Contents/section0.xml"]);
+    return { got: xml.split("<hp:tbl ").length - 1 + " " + [...xml.matchAll(/<hp:p [^>]*pageBreak="1"[^>]*>(?:(?!<\/hp:p>)[\s\S])*?<hp:t>([^<]*)/g)].map((m) => m[1]).join(","), head: strFromU8(z["Contents/header.xml"]) };
+  };
+  for (const [name, lines, heights, want] of [["fits", 5, [2000, 2000], "1 "], ["first row moves", 24, [3000, 1500], "1 행0"], ["later row moves", 20, [1500, 4000], "2 행1"], ["no stated height", 24, [0, 0], "1 "], ["page start unsure", 60, [3000, 3000], "1 "]]) {
+    const { got, head } = await run(lines, heights);
+    check(got === want, `row heights and pages, ${name}: ${got}`);
+    if (name === "fits") check(/Border type="DASH"/.test(head) && !/Border type="DOT"/.test(head), "dotted borders get the name Hangul draws as dots");
   }
 }
 
@@ -393,7 +414,7 @@ for (const sample of samples) {
           const [styled, direct, plain] = cells("1-1");
           const style = face(styled) === "#156082" && face(cells("2-2")[0]) === "#C1E4F5" && !face(cells("3-2")[0]);
           const shade = face(direct) === "#FFE0C0" && face(cells("2-1")[1]) === "#D0F0D0";
-          const lines = has(direct, "top", "SOLID", ' width="0.[78] mm"') && has(direct, "left", "NONE") && has(cells("3-2")[1], "bottom", "DOUBLE_SLIM", '[^>]*color="#FF0000"') && has(cells("2-3")[1], "bottom", "DASH") && has(cells("3-3")[1], "top", "DASH");
+          const lines = has(direct, "top", "SOLID", ' width="0.[78] mm"') && has(direct, "left", "NONE") && has(cells("3-2")[1], "bottom", "DOUBLE_SLIM", '[^>]*color="#FF0000"') && has(cells("2-3")[1], "bottom", "DOT") && has(cells("3-3")[1], "top", "DOT");
           const none = ["left", "right", "top", "bottom"].every((s) => has(plain, s, "NONE"));
           check(style && shade && lines && none, `download ${f}: table style (${style}), cell shading (${shade}), borders (${lines}), borderless table (${none})`);
         }

@@ -24,9 +24,9 @@ import { ShapeRun } from "./docx-shape.js";
 const TW = 1 / 5; // twips per HWPUNIT
 const ALIGN = { LEFT: AlignmentType.LEFT, CENTER: AlignmentType.CENTER, RIGHT: AlignmentType.RIGHT, JUSTIFY: AlignmentType.JUSTIFIED, DISTRIBUTE: AlignmentType.DISTRIBUTE, DISTRIBUTE_SPACE: AlignmentType.DISTRIBUTE };
 const HEADINGS = [null, HeadingLevel.HEADING_1, HeadingLevel.HEADING_2, HeadingLevel.HEADING_3, HeadingLevel.HEADING_4, HeadingLevel.HEADING_5, HeadingLevel.HEADING_6];
-const BORDER = { NONE: BorderStyle.NONE, SOLID: BorderStyle.SINGLE, DASH: BorderStyle.DASHED, DOT: BorderStyle.DOTTED, DOUBLE_SLIM: BorderStyle.DOUBLE, SLIM_THICK: BorderStyle.DOUBLE, THICK_SLIM: BorderStyle.DOUBLE, SLIM_THICK_SLIM: BorderStyle.TRIPLE };
+const BORDER = { NONE: BorderStyle.NONE, SOLID: BorderStyle.SINGLE, DASH: BorderStyle.DOTTED, DOT: BorderStyle.DASHED, DOUBLE_SLIM: BorderStyle.DOUBLE, SLIM_THICK: BorderStyle.DOUBLE, THICK_SLIM: BorderStyle.DOUBLE, SLIM_THICK_SLIM: BorderStyle.TRIPLE };
 const TAB = { LEFT: TabStopType.LEFT, CENTER: TabStopType.CENTER, RIGHT: TabStopType.RIGHT, DECIMAL: TabStopType.DECIMAL };
-// As Hangul draws them, whatever the name: DASH and CIRCLE are dots, DOT is short dashes. The rest are solid lines.
+// As Hangul draws them, whatever the name (borders too): DASH and CIRCLE are dots, DOT is short dashes. The rest are solid lines.
 // Not Word's middle dot: Korean fonts draw it a full character wide
 const LEADER = { NONE: undefined, DASH: LeaderType.DOT, CIRCLE: LeaderType.DOT, DOT: LeaderType.HYPHEN, DASH_DOT: LeaderType.HYPHEN, DASH_DOT_DOT: LeaderType.HYPHEN, LONG_DASH: LeaderType.HYPHEN };
 const MIME = { png: "png", jpg: "jpg", jpeg: "jpg", gif: "gif", bmp: "bmp" };

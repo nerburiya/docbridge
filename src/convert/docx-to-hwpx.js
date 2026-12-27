@@ -65,6 +65,7 @@ function runProps(rPr, theme) {
     strike: on(kid(rPr, "w:strike")) ?? on(kid(rPr, "w:dstrike")),
     ratio: num(kid(rPr, "w:w"), "w:val"), // %
     spacing: num(kid(rPr, "w:spacing"), "w:val"), // twips
+    korean: val(kid(rPr, "w:lang")) && /^ko/i.test(val(kid(rPr, "w:lang"))), // the language of the Latin text
     size: num(kid(rPr, "w:sz"), "w:val") && num(kid(rPr, "w:sz"), "w:val") / 2, // pt
     fontH: f && (f.attrs["w:eastAsia"] || theme[f.attrs["w:eastAsiaTheme"]] || undefined),
     fontL: f && (f.attrs["w:ascii"] || theme[f.attrs["w:asciiTheme"]] || f.attrs["w:hAnsi"] || theme[f.attrs["w:hAnsiTheme"]] || undefined),
@@ -805,7 +806,7 @@ const ALL7 = (v) => `hangul="${v}" latin="${v}" hanja="${v}" japanese="${v}" oth
 
 const WIDTHS = [0.1, 0.12, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 1, 1.5, 2, 3, 4, 5];
 const LINE_TYPE = [[/^triple|^thinThickThin/, "SLIM_THICK_SLIM"], [/^thinThick/, "SLIM_THICK"], [/^thickThin/, "THICK_SLIM"], [/^doubleWave/, "DOUBLEWAVE"], [/^wave/, "WAVE"],
-  [/^double/, "DOUBLE_SLIM"], [/^dotDotDash/, "DASH_DOT_DOT"], [/^dotDash|^dashDot/, "DASH_DOT"], [/^dotted/, "DOT"], [/^dash/, "DASH"]];
+  [/^double/, "DOUBLE_SLIM"], [/^dotDotDash/, "DASH_DOT_DOT"], [/^dotDash|^dashDot/, "DASH_DOT"], [/^dotted/, "DASH"], [/^dash/, "DOT"]]; // the last two as in LEADER: Hangul draws them the other way round
 
 // Height of a "single" line in Word per point of font size, measured in Word (20 pt). Korean fonts take
 // 1.3 times the height in the font file (OS/2 usWinAscent + usWinDescent), others the height itself
@@ -814,7 +815,7 @@ const KOREAN = [[/^(맑은 고딕|Malgun Gothic)/i, 1.73], [/^(함초롬|HCR |�
   [/^휴먼편지체/, 1.512], [/^휴먼아미체/, 1.404], [/^휴먼매직체/, 1.305], [/^휴먼둥근헤드라인/, 1.355], [/^한컴 ?말랑말랑/, 1.679], [/^한컴 훈민정음/, 1.404], [/^Noto Sans (CJK )?KR/i, 1.882], [/^Noto Serif (CJK )?KR/i, 1.869]];
 const LATIN = [[/^(Calibri|Aptos|Candara|Constantia|Corbel|Impact)/i, 1.221], [/^(Cambria|Consolas)/i, 1.172], [/^(Arial|Times New Roman|Liberation|Helvetica)/i, 1.15], [/^Segoe UI/i, 1.331],
   [/^Verdana/i, 1.216], [/^Tahoma/i, 1.207], [/^(Georgia|Courier New|Microsoft Sans Serif|Franklin Gothic)/i, 1.135], [/^Trebuchet/i, 1.161], [/^Century Gothic/i, 1.226], [/^Garamond/i, 1.125], [/^Comic Sans/i, 1.394],
-  [/^Palatino/i, 1.349], [/^Book Antiqua/i, 1.243], [/^Lucida Console/i, 1], [/^Open Sans/i, 1.361], [/^(SimSun|MS Gothic|MS Mincho|MS 明朝|MS ゴシック)/i, 1.297], [/^(Yu |游)/i, 1.674], [/^(Microsoft (YaHei|JhengHei)|PMingLiU)/i, 1.73]];
+  [/^Palatino/i, 1.349], [/^Book Antiqua/i, 1.243], [/^Lucida Console/i, 1], [/^Open Sans/i, 1.361], [/^Andika/i, 1.613], [/^(SimSun|MS Gothic|MS Mincho|MS 明朝|MS ゴシック)/i, 1.297], [/^(Yu |游)/i, 1.674], [/^(Microsoft (YaHei|JhengHei)|PMingLiU)/i, 1.73]];
 const HAN = /[\u1100-\u11ff\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/;
 const DEFAULT_H = "맑은 고딕"; // what Word draws Korean text in when nothing names a font for it
 const look = (table, font) => table.find(([re]) => re.test(font))?.[1];
@@ -827,10 +828,10 @@ function lineShape(b) {
   if (!runs.length) runs = b.runs.filter((r) => r.text);
   let size = 0, line = 0;
   for (const r of runs.length ? runs : [{ props: b.empty.props, text: "" }]) { // an empty line takes the Latin font
-    const { fontH, fontL = fontH, size: s = 10 } = r.props, han = HAN.test(r.text);
+    const { fontH, fontL = fontH, size: s = 10, korean } = r.props, han = HAN.test(r.text);
     const latin = !han || [...r.text].some((c) => c.trim() && !HAN.test(c));
     size = Math.max(size, s);
-    line = Math.max(line, s * Math.max(han ? koreanLine(fontH) : 0, latin ? latinLine(fontL) : 0));
+    line = Math.max(line, s * Math.max(han || korean ? koreanLine(fontH) : 0, latin ? latinLine(fontL) : 0));
   }
   return { size, factor: line / size };
 }
@@ -856,6 +857,46 @@ const storyHeight = (blocks, width) => blocks.reduce((sum, b) => sum + (b.kind =
   ? (b.pp.before || 0) + (b.pp.after || 0) + Math.max((lineHeight(b) / HU) * (width ? linesIn(b, width) : 1), ...b.runs.map((r) => (r.img && !r.img.anchor ? r.img.h / HU : 0)))
   : b.rows.reduce((h, row) => h + (row.exact && row.height ? givenHeight(row)
     : Math.max(givenHeight(row), ...row.cells.map((c) => (c.rowSpan > 1 ? 0 : c.margins.top + c.margins.bottom + storyHeight(c.blocks, cellWidth(b, c)))))), 0)), 0);
+
+// Word starts a row with a minimum height only where that height still fits on the page, Hangul where a line of text
+// fits. Follow the page as Word fills it and break the page before such a row. Sizes in twips.
+// Heights are estimates (see linesIn) and a wrong break is worse than none: it must hold for wider and narrower
+// letters, and only counts as long as the start of the page is certain. ponytail: tables further on stay as they are
+function followPages(blocks, w, h) {
+  const moves = (scale) => {
+    const found = new Set();
+    let y = 0, sure = true;
+    const add = (size) => { y += size; if (y > h) { y %= h; sure = false; } };
+    blocks.forEach((b, i) => {
+      if (b.pageBreak) { y = 0; sure = true; }
+      if (b.kind === "p") return add(storyHeight([b], (w - (b.pp.left || 0) - (b.pp.right || 0)) * scale));
+      const wide = { ...b, grid: b.grid.map((g) => g * scale) };
+      b.rows.forEach((row, r) => {
+        const given = givenHeight(row);
+        if (given && given < h && y + given > h) {
+          if (sure) found.add(`${i} ${r}`);
+          y = 0;
+        }
+        add(storyHeight([{ ...wide, rows: [row] }]));
+      });
+      add(b.gap || 0);
+    });
+    return found;
+  };
+  const [a, ...rest] = [1.1, 1.02, 1.2].map(moves); // linesIn counts spaces too wide
+  for (const key of [...a].filter((k) => rest.every((s) => s.has(k))).reverse()) { // from the end: the places stay valid
+    let [i, r] = key.split(" ").map(Number);
+    const b = blocks[i];
+    if (r) { // Hangul has no such setting for a row: two tables, unless a cell or repeated heading rows span the place
+      if (rowLines(b, b.rows[r]) <= 1) continue; // nothing in it to break
+      if (b.rows[0].header || b.rows.some((row, k) => k < r && row.cells.some((c) => k + c.rowSpan > r))) continue;
+      blocks.splice(i, 1, { ...b, rows: b.rows.slice(0, r), gap: 0 }, { ...b, rows: b.rows.slice(r), pageBreak: true });
+      continue;
+    }
+    while (i > 0 && blocks[i - 1].kind === "p" && blocks[i - 1].pp.keepNext && !blocks[i].pageBreak) i--; // headings go along
+    if (i) blocks[i].pageBreak = true;
+  }
+}
 
 // Word centres text in its line, Hangul puts the whole gap below it: half of that gap, in HWPUNIT
 function halfLead(pp, { size, factor }) {
@@ -1164,6 +1205,7 @@ function writeSection(s, skeleton, head, carried, bare) {
     const tall = Math.max(0, ...(stories.length || !bare ? stories : [[bare]]).map((b) => p[kind] + storyHeight(b)));
     p[side] = p[side] < 0 ? -p[side] : Math.round(Math.max(p[side], tall));
   }
+  followPages(s.blocks, p.w - p.left - p.right, p.h - p.top - p.bottom);
   // Word fits a line on the page if its whole height fits, Hangul if its text does: take the difference off the body.
   // ponytail: the middle value of the section's paragraphs and table rows (whole in both), exact only where all lines are alike
   const rests = s.blocks.flatMap((b) => (b.kind === "p" ? pageRest(b) : b.rows.map(() => 0))).sort((a, b) => a - b);
