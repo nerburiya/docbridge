@@ -3,6 +3,12 @@
 //   {id, cmd:"open", bytes} -> [{width, height}, …] in px, one per page
 //   {id, cmd:"page", i}     -> SVG text of page i of the open document
 //   {id, cmd:"hwp", bytes}  -> {bytes, warnings}: the HWPX file as HWP 5; the open document stays
+// Changing the open document (its bytes in the page stay as they were):
+//   {id, cmd:"hit", i, x, y}        -> {at, text} of the paragraph there, or null for headers, footers and notes
+//   {id, cmd:"edit", at, text}      -> sizes of the pages as for "open"
+//   {id, cmd:"replace", find, text} -> {count, pages}
+//   {id, cmd:"undo"}                -> {left, edits, pages}: steps that can still be undone, changes that remain
+//   {id, cmd:"save", ext}           -> {bytes, warnings}
 import init, { HwpDocument } from "@rhwp/core";
 
 // rhwp asks for text widths while it lays out lines
@@ -16,20 +22,83 @@ globalThis.measureTextWidth = (f, text) => {
 const ready = init({ module_or_path: new URL("./rhwp_bg.wasm", import.meta.url) });
 ready.catch(() => {}); // reported by the open that waits for it
 let doc = null;
+let undo = []; // snapshots, the latest last
+let edits = 0; // changes in the document; more than there are snapshots after a long session
 
 const LOSS = { binaryContentEmptied: "첨부 내용이 비었습니다", controlOmitted: "개체가 빠졌습니다", metadataReduced: "속성이 줄었습니다" };
+
+const sizes = () => Array.from({ length: doc.pageCount() }, (_, i) => {
+  const { width, height } = JSON.parse(doc.getPageInfo(i));
+  return { width, height };
+});
+const written = (out) => {
+  const losses = JSON.parse(out.contentLoss()).losses ?? [];
+  const warnings = [...new Set(losses.map((l) => `저장하면서 ${LOSS[l.code] ?? l.code}${l.subject ? ` (${l.subject})` : ""}`))];
+  return { bytes: out.takeBytes(), warnings };
+};
+
+// A paragraph: { s: section, p: paragraph, path } where path leads into table cells and text boxes
+const textAt = ({ s, p, path }) => (path
+  ? doc.getTextInCellByPath(s, p, path, 0, doc.getCellParagraphLengthByPath(s, p, path))
+  : doc.getTextRange(s, p, 0, doc.getParagraphLength(s, p)));
+
+// All of a change or nothing of it
+function change(fn) {
+  const id = doc.saveSnapshot();
+  try {
+    const r = fn();
+    undo.push(id);
+    edits++;
+    if (undo.length > 20) doc.discardSnapshot(undo.shift()); // each is a copy of the document
+    return r;
+  } catch (e) {
+    doc.restoreSnapshot(id);
+    doc.discardSnapshot(id);
+    throw e;
+  }
+}
 
 const commands = {
   async open({ bytes }) {
     await ready;
     doc?.free();
     doc = null;
+    undo = [];
+    edits = 0;
     doc = new HwpDocument(new Uint8Array(bytes));
-    return Array.from({ length: doc.pageCount() }, (_, i) => {
-      const { width, height } = JSON.parse(doc.getPageInfo(i));
-      return { width, height };
-    });
+    return sizes();
   },
+  hit({ i, x, y }) {
+    if (JSON.parse(doc.hitTestHeaderFooter(i, x, y)).hit || JSON.parse(doc.hitTestFootnote(i, x, y)).hit) return null;
+    const h = JSON.parse(doc.hitTest(i, x, y));
+    const at = h.cellPath ? { s: h.sectionIndex, p: h.parentParaIndex, path: JSON.stringify(h.cellPath) } : { s: h.sectionIndex, p: h.paragraphIndex };
+    return { at, text: textAt(at) };
+  },
+  // Only what differs is replaced, so the rest keeps its formatting, and the new letters take that of the old
+  edit({ at, text }) {
+    const { s, p, path } = at, a = [...textAt(at)], b = [...text]; // rhwp counts code points
+    let from = 0, end = 0;
+    while (from < a.length && from < b.length && a[from] === b[from]) from++;
+    while (end < a.length - from && end < b.length - from && a.at(-1 - end) === b.at(-1 - end)) end++;
+    const gone = a.length - from - end, add = b.slice(from, b.length - end).join("");
+    if (gone || add) change(() => {
+      if (gone) path ? doc.deleteTextInCellByPath(s, p, path, from, gone) : doc.deleteText(s, p, from, gone);
+      if (add) path ? doc.insertTextInCellByPath(s, p, path, from, add) : doc.insertText(s, p, from, add);
+      if (textAt(at) !== text) throw new Error("고친 글이 문서에 그대로 들어가지 않았습니다");
+    });
+    return sizes();
+  },
+  replace({ find, text }) {
+    const count = change(() => JSON.parse(doc.replaceAll(find, text, true)).count + JSON.parse(doc.replaceAllInNotesHeaders(find, text, true)).count);
+    if (!count) { doc.discardSnapshot(undo.pop()); edits--; }
+    return { count, pages: sizes() };
+  },
+  undo() {
+    const id = undo.pop();
+    if (id !== undefined) { doc.restoreSnapshot(id); doc.discardSnapshot(id); edits--; }
+    return { left: undo.length, edits, pages: sizes() };
+  },
+  save: ({ ext }) => written(ext === "hwp" ? doc.exportHwpWithReport() : doc.exportHwpxWithReport()),
   // Korean text whose font is missing: Word and Hangul take Batang, rhwp Malgun Gothic.
   // rhwp places every letter by itself; 6️⃣ needs its digit and frame in one text
   page: ({ i }) => doc.renderPageSvg(i)
@@ -39,10 +108,8 @@ const commands = {
     await ready;
     const d = new HwpDocument(new Uint8Array(bytes));
     try {
-      const out = d.exportHwpWithReport();
-      const losses = JSON.parse(out.contentLoss()).losses ?? [];
-      const warnings = [...new Set(losses.map((l) => `HWP로 저장하면서 ${LOSS[l.code] ?? l.code}${l.subject ? ` (${l.subject})` : ""}`))];
-      return { bytes: out.takeBytes(), warnings };
+      const { bytes: made, warnings } = written(d.exportHwpWithReport());
+      return { bytes: made, warnings: warnings.map((w) => `HWP로 ${w}`) };
     } finally { d.free(); }
   },
 };

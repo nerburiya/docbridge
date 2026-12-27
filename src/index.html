@@ -52,8 +52,20 @@
             <button id="view-blocks" class="seg" type="button">구조</button>
             <button id="view-pages" class="seg on" type="button" title="처음 한 번 약 12MB를 내려받습니다. 문서는 서버로 보내지 않습니다">쪽 모양</button>
           </div>
+          <button id="edit" class="btn" type="button" title="오타를 고치거나 빈칸을 채웁니다. 원본은 그대로 두고 수정본을 새로 만듭니다">고치기</button>
           <button id="print" class="btn" type="button" title="인쇄 창에서 대상을 &quot;PDF로 저장&quot;으로 고르세요. 처음 한 번 약 12MB를 내려받습니다. 문서는 서버로 보내지 않습니다">PDF로 저장 · 인쇄</button>
           <button id="download" class="btn primary" type="button">내려받기</button>
+        </div>
+        <div id="editbar" class="toolbar" hidden>
+          <strong>고칠 글이나 빈칸을 누르세요</strong>
+          <form id="replace">
+            <input name="find" type="search" placeholder="찾을 글" aria-label="찾을 글">
+            <input name="to" placeholder="바꿀 글" aria-label="바꿀 글">
+            <button class="btn">모두 바꾸기</button>
+          </form>
+          <button id="undo" class="btn" type="button">되돌리기</button>
+          <button id="editcancel" class="btn" type="button">그만두기</button>
+          <button id="editdone" class="btn primary" type="button">수정본 만들기</button>
         </div>
         <p id="tabnote" class="muted"></p>
         <ul id="warnings" class="warnings" hidden></ul>

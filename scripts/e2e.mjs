@@ -549,6 +549,99 @@ for (const sample of samples) {
   check(svg.includes('font-weight="bold">6\u20e3<') && !/<text[^>]* stroke=/.test(svg), "printed bold letters are drawn once");
 }
 
+// Small corrections: they end up in a new document, and nothing else changes
+for (const [name, word, cell] of [["sample.docx", "추", "6"], ["notes.hwpx", "둘", null], ["textbox-nested.hwp", "글", null]]) {
+  console.log(`\ncorrecting ${name}`);
+  const dl = path.join(out, "edit_" + name.replace(/\W+/g, "_"));
+  await mkdir(dl, { recursive: true });
+  await cdp.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: dl });
+  await page.setViewport(name === "notes.hwpx" ? { width: 390, height: 800 } : { width: 1280, height: 900 }); // a phone shows pages smaller
+  const opened = (n) => page.waitForFunction((n) => document.getElementById("docname").textContent === n && document.getElementById("busy").hidden, { timeout: 60000 }, n);
+  const ready = () => page.waitForFunction(() => !document.getElementById("edit").disabled && document.querySelector("#pane img")?.naturalWidth, { timeout: 60000 });
+  await (await page.$("#file")).uploadFile(path.join(root, "samples", name));
+  await opened(name);
+  await page.click("#mode-single");
+  await page.click("#view-pages");
+  await ready();
+  const text = () => page.evaluate(async () => { // the first page as drawn
+    const svg = await (await fetch(document.querySelector("#pane img").src)).text();
+    return [...svg.matchAll(/<text[^>]*>([^<]*)/g)].map((m) => m[1]).join("");
+  });
+  const has = (t) => page.waitForFunction(async (t) => {
+    const img = document.querySelector("#pane img"), svg = img?.src ? await (await fetch(img.src).catch(() => null))?.text() : "";
+    return [...(svg ?? "").matchAll(/<text[^>]*>([^<]*)/g)].map((m) => m[1]).join("").includes(t);
+  }, { timeout: 20000, polling: 100 }, t).then(() => true, () => false);
+  const press = async (ch) => { // on the first such letter of the page
+    const at = await page.evaluate(async (ch) => {
+      const img = document.querySelector("#pane img"), svg = await (await fetch(img.src)).text();
+      const m = [...svg.matchAll(/<text x="([\d.]+)" y="([\d.]+)"[^>]*>([^<]*)/g)].find((m) => m[3] === ch);
+      document.getElementById("pane").scrollTop = Math.max(0, m[2] - 200);
+      const r = img.getBoundingClientRect(), k = r.width / img.getAttribute("width");
+      return { x: r.left + (+m[1] + 3) * k, y: r.top + (+m[2] - 4) * k };
+    }, ch);
+    await page.mouse.click(at.x, at.y);
+    return page.waitForSelector("#editbox textarea", { timeout: 10000 }).then(() => page.$eval("#editbox textarea", (t) => t.value), () => null);
+  };
+  const before = await text();
+  const files = await page.$$eval("#tabs .tab", (b) => b.length);
+
+  // giving up leaves everything as it was
+  await page.click("#edit");
+  const hidden = await page.$$eval("#tabs, #print, #download, #mode-compare", (els) => els.every((el) => !el.offsetParent));
+  const old = await press(word);
+  check(old?.includes(word), `the pressed paragraph opens: ${old}`);
+  await page.keyboard.type("가나다");
+  await page.keyboard.press("Enter");
+  const typed = await has("가나다");
+  page.once("dialog", (d) => d.accept());
+  await page.click("#editcancel");
+  await ready();
+  check(hidden && typed && await has(before) && await page.$$eval("#tabs .tab", (b) => b.length) === files, `giving up: other controls hidden (${hidden}), typed (${typed}), document as before`);
+
+  // change, undo, replace, line break
+  await page.click("#edit");
+  await press(word);
+  await page.keyboard.type("잘못");
+  await page.keyboard.press("Enter");
+  await has("잘못");
+  await page.click("#undo");
+  check(await has(before) && await page.$eval("#editdone", (b) => b.disabled), "undo brings the text back");
+  await press(word);
+  await page.keyboard.press("End");
+  await page.keyboard.type(" 고침<&>");
+  await page.keyboard.press("Enter");
+  check(await has("&lt;&amp;&gt;"), "a paragraph is changed");
+  if (cell) { // the cell right of the last one with text is reached with the same press: a digit in a table
+    const was = await press(cell);
+    await page.keyboard.press("End");
+    await page.keyboard.type("칸");
+    await page.click("#editbox .primary");
+    check(await has(was + "칸"), `a table cell is changed (${was})`);
+  }
+  await page.type('#replace [name="find"]', "고침");
+  await page.type('#replace [name="to"]', "수정함");
+  await page.keyboard.press("Enter");
+  check(await has("수정함&lt;"), "find and replace");
+  await page.click("#editdone");
+  const base = name.replace(/\.\w+$/, ""), ext = name.endsWith(".hwp") ? "hwp" : "hwpx", made = `${base}-수정본.${ext}`;
+  await opened(made);
+  await page.waitForFunction(() => document.querySelector('#right option[value="other"]'), { timeout: 30000 }).catch(() => {});
+  const label = await page.$eval("#tabs .tab", (b) => b.textContent);
+  await page.click("#download");
+  const file = path.join(dl, made);
+  for (let i = 0; i < 100 && !existsSync(file); i++) await new Promise((r) => setTimeout(r, 100));
+  const bytes = existsSync(file) ? await readFile(file) : null;
+  const whole = JSON.stringify((await parse(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length))).blocks);
+  const valid = ext === "hwp" || (await validateHwpx(bytes)).ok;
+  check(label.startsWith("수정본") && whole.includes("수정함<&>") && !whole.includes("잘못") && valid, `${made}: saved (${whole.includes("수정함<&>")}), valid (${valid}), tab "${label}"`);
+  await page.click("#mode-compare");
+  await page.waitForFunction(() => document.getElementById("stats").textContent, { timeout: 30000 });
+  const stats = await page.$eval("#stats", (e) => e.innerText.replace(/\s+/g, " "));
+  const [, mod, left, right] = /달라짐 (\d+).*왼쪽만 (\d+).*오른쪽만 (\d+)/.exec(stats) ?? [];
+  check(+mod === (cell ? 2 : 1) && +left === 0 && +right === 0, `only what was changed differs from before: ${stats}`);
+  await page.click("#mode-single");
+}
+
 check(errors.length === 0, `no page errors${errors.length ? ": " + errors.join(" | ") : ""}`);
 await writeFile(path.join(out, "README.txt"), "Files downloaded by scripts/e2e.mjs. Safe to delete.\n");
 await browser.close();

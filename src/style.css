@@ -118,6 +118,19 @@ body:has(#doc:not([hidden])) .foot { display: none; }
 .paper.pages { background: none; padding: 4px 0 24px; max-width: none; box-shadow: none; }
 .paper.pages img { display: block; margin: 0 auto 20px; background: #fff; box-shadow: var(--shadow); }
 
+/* Correcting: only what belongs to it is shown */
+.editing :is(.toolbar:not(#editbar), .when-doc:not(.docinfo)) { display: none !important; }
+#editbar strong { margin-right: auto; font-size: 14px; }
+#replace { display: flex; gap: 6px; flex-wrap: wrap; }
+#replace input, #editbox textarea { font: inherit; font-size: 14px; border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; background: var(--card); color: var(--ink); }
+#replace input { width: 130px; }
+.editing .paper.pages img { cursor: text; }
+.paper.pages { position: relative; }
+#editbox { --card: #fff; position: absolute; z-index: 5; padding: 10px; background: #fff; border: 1px solid var(--accent); border-radius: 12px; box-shadow: 0 10px 34px rgba(10, 20, 50, .3); }
+#editbox textarea { display: block; width: 100%; resize: vertical; line-height: 1.5; }
+#editbox div { display: flex; gap: 6px; align-items: center; margin-top: 8px; }
+#editbox small { margin-right: auto; color: var(--muted); }
+
 .blk { border-left: 3px solid transparent; padding-left: 8px; margin-left: -11px; border-radius: 2px; }
 .paper .removed { background: var(--removed); border-left-color: var(--removed-b); }
 .paper .added { background: var(--added); border-left-color: var(--added-b); }

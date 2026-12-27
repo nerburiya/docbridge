@@ -1,7 +1,7 @@
 import { blocksHtml } from "./render/blocks-html.js";
 
 const $ = (id) => document.getElementById(id);
-const state = { doc: null, active: "original", mode: "single", view: "pages", urls: [], diff: null, diffCursor: -1 };
+const state = { doc: null, active: "original", mode: "single", view: "pages", urls: [], diff: null, diffCursor: -1, editing: null, dirty: false };
 
 // ---- worker RPC -------------------------------------------------------------
 function connect(file) {
@@ -53,9 +53,10 @@ const hasPages = (tab) => /^hwpx?$/.test(tab.ext) && !!tab.bytes;
 let pagesWorker = null; // started on first use
 let pagesRun = 0;       // a newer view makes older answers void
 let pagesSeen = null;
+let opened = null;      // the pages on screen: { tab, worker, imgs, lay }
 // WASM may be broken after an error, and a failed download is worth another try
 function dropPagesWorker(w) { if (pagesWorker === w) pagesWorker = null; w.stop(); }
-function stopPages() { pagesRun++; pagesSeen?.disconnect(); pagesSeen = null; }
+function stopPages() { pagesRun++; pagesSeen?.disconnect(); pagesSeen = null; opened = null; }
 
 async function showPages(el, tab) {
   const run = pagesRun;
@@ -63,6 +64,7 @@ async function showPages(el, tab) {
   const fail = (e) => {
     dropPagesWorker(mine);
     if (run !== pagesRun) return;
+    if (state.editing) setEditing(false);
     state.view = "blocks"; // the structure needs no download
     showSingle();
     toast(`쪽 모양을 그리지 못해 구조로 보여 줍니다: ${e.message}`);
@@ -75,12 +77,7 @@ async function showPages(el, tab) {
   el.innerHTML = "";
   el.scrollTop = 0;
   // As pictures: nothing inside a document's SVG can run or load
-  const imgs = pages.map((p, i) => {
-    const img = new Image(Math.round(p.width), Math.round(p.height));
-    img.alt = `${i + 1}쪽`;
-    el.append(img);
-    return img;
-  });
+  const imgs = [];
   // ponytail: drawn pages stay in memory, drop far ones if very long documents get heavy
   const draw = async (i) => {
     const img = imgs[i];
@@ -97,7 +94,20 @@ async function showPages(el, tab) {
   pagesSeen = new IntersectionObserver((es) => {
     for (const e of es) if (e.isIntersecting) { const i = imgs.indexOf(e.target); draw(i); draw(i + 1); }
   });
-  imgs.forEach((img) => pagesSeen.observe(img));
+  // Again after a change to the document: old pictures stay until the new ones are drawn
+  const lay = (sizes) => {
+    while (imgs.length > sizes.length) imgs.pop().remove();
+    sizes.forEach((p, i) => {
+      if (!imgs[i]) { imgs[i] = new Image(); imgs[i].alt = `${i + 1}쪽`; el.append(imgs[i]); }
+      const img = imgs[i];
+      img.width = Math.round(p.width); img.height = Math.round(p.height);
+      delete img.dataset.drawn;
+      pagesSeen.unobserve(img); pagesSeen.observe(img); // reports the visible ones once more
+    });
+  };
+  lay(pages);
+  opened = { tab, worker: mine, imgs, lay };
+  $("edit").disabled = false;
 }
 
 for (const view of ["blocks", "pages"]) $(`view-${view}`).addEventListener("click", () => { state.view = view; showSingle(); });
@@ -142,6 +152,113 @@ $("print").addEventListener("click", async () => {
   print();
 });
 
+// ---- small corrections (rhwp) ----------------------------------------------------
+// The text of one paragraph is changed in an ordinary text field, which leaves typing Korean to the browser.
+// Nothing here touches the open document: the result opens as a new one, through the same steps as any file.
+function setEditing(on) {
+  state.editing = on ? opened : null;
+  state.dirty = false;
+  document.body.classList.toggle("editing", on);
+  $("editbar").hidden = !on;
+  $("replace").reset();
+  $("undo").disabled = $("editdone").disabled = true;
+  closeBox();
+}
+const closeBox = () => { $("editbox")?.remove(); };
+function changed(pages, any = true, back = any) {
+  state.editing.lay(pages);
+  state.dirty = any;
+  $("undo").disabled = !back;
+  $("editdone").disabled = !any;
+}
+// One at a time, in order. An error leaves the document as it was, unless rhwp itself has stopped.
+let editQueue = Promise.resolve();
+const queued = (fn) => (editQueue = editQueue.then(async () => {
+  if (!state.editing) return;
+  try { await fn(state.editing.worker.call); } catch (e) { toast(`고치지 못했습니다: ${e.message}`); }
+}));
+const commitBox = () => {
+  const box = $("editbox");
+  if (!box) return;
+  const { at, before } = box, text = box.elements.text.value;
+  closeBox();
+  if (text !== before) queued(async (ask) => changed(await ask("edit", { at, text })));
+};
+
+$("edit").addEventListener("click", () => { if (opened) setEditing(true); });
+$("pane").addEventListener("click", (e) => {
+  if (!state.editing || e.target.closest("#editbox")) return;
+  commitBox();
+  const i = state.editing.imgs.indexOf(e.target);
+  if (i < 0) return;
+  const img = e.target, r = img.getBoundingClientRect(), k = img.getAttribute("width") / r.width, x = e.clientX - r.left, y = e.clientY - r.top; // narrow screens shrink the page
+  queued(async (ask) => {
+    const hit = await ask("hit", { i, x: x * k, y: y * k });
+    if (!hit) return toast("머리말, 꼬리말, 각주는 눌러서 고칠 수 없습니다. 찾아 바꾸기를 쓰세요");
+    closeBox();
+    const box = document.createElement("form");
+    box.id = "editbox"; box.at = hit.at; box.before = hit.text;
+    box.innerHTML = `<textarea name="text" aria-label="이 문단의 글" rows="${Math.min(8, 2 + Math.floor(hit.text.length / 32))}"></textarea>
+      <div><small>Enter 적용 · Shift+Enter 줄 바꿈</small><button class="btn" type="button">취소</button><button class="btn primary">적용</button></div>`;
+    const field = box.elements.text;
+    field.value = hit.text;
+    const pane = $("pane"), w = Math.min(440, pane.clientWidth - 16);
+    box.style.width = `${w}px`;
+    box.style.left = `${Math.max(8, Math.min(img.offsetLeft + x - 40, pane.clientWidth - w - 8))}px`;
+    box.style.top = `${img.offsetTop + y + 14}px`;
+    box.querySelector("button").addEventListener("click", closeBox);
+    box.addEventListener("submit", (ev) => { ev.preventDefault(); commitBox(); });
+    box.addEventListener("keydown", (ev) => {
+      if (ev.isComposing) return; // Enter that only ends a Korean syllable
+      if (ev.key === "Escape") closeBox();
+      else if (ev.key === "Enter" && !ev.shiftKey && ev.target === field) { ev.preventDefault(); commitBox(); }
+    });
+    pane.append(box);
+    field.focus();
+    box.scrollIntoView({ block: "nearest" });
+  });
+});
+$("replace").addEventListener("submit", (e) => {
+  e.preventDefault();
+  commitBox();
+  const { find, to } = e.target.elements;
+  if (find.value) queued(async (ask) => {
+    const { count, pages } = await ask("replace", { find: find.value, text: to.value });
+    if (count) changed(pages);
+    toast(count ? `${count}곳을 바꿨습니다` : "찾는 글이 없습니다");
+  });
+});
+$("undo").addEventListener("click", () => { closeBox(); queued(async (ask) => { const { left, edits, pages } = await ask("undo"); changed(pages, edits > 0, left > 0); }); });
+$("editcancel").addEventListener("click", () => {
+  if (state.dirty && !confirm("고친 내용을 버릴까요?")) return;
+  setEditing(false);
+  showSingle(); // the worker holds the changed document
+});
+$("editdone").addEventListener("click", () => {
+  commitBox();
+  queued(async (ask) => {
+    const { tab } = state.editing, was = state.doc;
+    const { bytes, warnings } = await ask("save", { ext: tab.ext });
+    const name = `${was.base.replace(/-수정본$/, "")}-수정본.${tab.ext}`;
+    if (!await openFile(name, bytes.buffer, true)) return; // still editing
+    const doc = state.doc, first = doc.tabs[0];
+    first.label = `수정본 (${tab.ext.toUpperCase()})`;
+    first.warnings = [...(first.warnings || []), ...warnings];
+    state.dirty = true; // until it is downloaded
+    buildTabs(); showSingle();
+    toast("수정본을 열었습니다. 내려받아야 저장됩니다");
+    // The document before the change, to compare with
+    try {
+      const other = await call("other", { doc: doc.id, name: `고치기 전 (${tab.ext.toUpperCase()})`, bytes: tab.bytes });
+      if (state.doc !== doc) return;
+      doc.other = other;
+      buildCompareSelects();
+      if (state.mode === "single") $("right").value = "other";
+    } catch { /* only the comparison is missing */ }
+  });
+});
+addEventListener("beforeunload", (e) => { if (state.dirty) e.preventDefault(); });
+
 // ---- HWP file (rhwp) -----------------------------------------------------------
 function askHwp(el, tab) {
   el.innerHTML = (tab.failed ? `<p class="error">HWP 파일을 만들지 못했습니다: ${esc(tab.failed)}</p>` : "")
@@ -171,11 +288,13 @@ function readable(name) {
   return ok;
 }
 
-async function openFile(name, buffer) {
+async function openFile(name, buffer, edited = false) {
   if (!readable(name)) return;
+  if (!edited && state.dirty && !confirm("고친 문서를 아직 내려받지 않았습니다. 버리고 다른 문서를 열까요?")) return;
   busy(true, `${name} 읽는 중…`);
   try {
     const doc = await call("open", { name, bytes: buffer }, [buffer]);
+    setEditing(false);
     releaseUrls();
     state.doc = doc; state.active = "original"; state.diff = null;
     $("empty").hidden = true; $("doc").hidden = false;
@@ -183,6 +302,7 @@ async function openFile(name, buffer) {
     $("docmeta").textContent = `${doc.type.toUpperCase()} · ${doc.tabs.filter((t) => !t.original && !t.pending).length}가지 형식으로 변환 · ${doc.totalMs}ms`;
     buildTabs(); buildCompareSelects();
     setMode(state.mode);
+    return true;
   } catch (e) {
     toast(e.message);
   } finally { busy(false); }
@@ -228,6 +348,8 @@ function showSingle() {
   else if (pages && !tab.original) bits.push("한글에서 연 쪽 나눔과 조금 다를 수 있습니다");
   $("views").hidden = !paged;
   $("print").hidden = !printable(tab);
+  $("edit").hidden = !pages;
+  $("edit").disabled = true; // until the pages are there
   $("view-blocks").classList.toggle("on", !pages);
   $("view-pages").classList.toggle("on", pages);
   $("tabnote").textContent = bits.join(" · ");
@@ -248,6 +370,7 @@ $("download").addEventListener("click", () => {
   a.href = URL.createObjectURL(new Blob([tab.bytes], { type: tab.mime || "application/octet-stream" }));
   a.download = tab.original ? state.doc.name : `${state.doc.base}.${tab.ext}`;
   document.body.appendChild(a); a.click(); a.remove();
+  state.dirty = false;
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 });
 
