@@ -16,6 +16,7 @@
 
 import { unzipSync, zipSync, strFromU8, strToU8 } from "fflate";
 import { markdownToHwpx } from "kordoc";
+import { presetPaths, customPaths, ellipsePoints } from "./docx-geometry.js";
 
 // ---------- tiny XML reader (DOCX parts are machine written: no DTD) ----------
 const ENT = { lt: "<", gt: ">", amp: "&", quot: '"', apos: "'" };
@@ -370,18 +371,27 @@ function boxBlocks(content, color, ctx) {
   return blocks;
 }
 
-// A shape with text: wps:wsp
+// Hangul's DASH draws dots and its DOT short dashes, as with borders
+const LINE_DASH = { dot: "DASH", sysDot: "DASH", dash: "DOT", sysDash: "DOT", lgDash: "LONG_DASH", dashDot: "DASH_DOT", sysDashDot: "DASH_DOT", lgDashDot: "DASH_DOT", sysDashDotDot: "DASH_DOT_DOT", lgDashDotDot: "DASH_DOT_DOT" };
+
+// Colours, lines and text of a shape: wps:wsp
 function readBox(wsp, ctx) {
   const { theme } = ctx, spPr = kid(wsp, "wps:spPr"), style = kid(wsp, "wps:style"), ln = kid(spPr, "a:ln"), body = kid(wsp, "wps:bodyPr");
   const ref = (name) => { const r = kid(style, name); return num(r, "idx") ? drawColor(r, theme) : undefined; };
   const inset = (k, d) => (num(body, k) ?? d) / HU_EMU;
   const dash = val(kid(ln, "a:prstDash"), "val") || "";
+  const text = kid(kid(wsp, "wps:txbx"), "w:txbxContent"), grad = kid(spPr, "a:gradFill"), stops = find(grad, "a:gs").sort((a, b) => a.attrs.pos - b.attrs.pos);
+  const paint = kid(spPr, "a:solidFill") || stops[stops.length >> 1]; // of a gradient, the colour in the middle
+  const arrow = (k) => (kid(ln, k)?.attrs.type || "none") !== "none";
   return {
-    blocks: boxBlocks(kid(kid(wsp, "wps:txbx"), "w:txbxContent"), drawColor(kid(style, "a:fontRef"), theme), ctx),
-    fill: kid(spPr, "a:noFill") ? undefined : drawColor(kid(spPr, "a:solidFill"), theme) || ref("a:fillRef"),
+    blocks: text && boxBlocks(text, drawColor(kid(style, "a:fontRef"), theme), ctx),
+    fill: kid(spPr, "a:noFill") ? undefined : drawColor(paint, theme) || ref("a:fillRef"),
+    // Word: 0 runs from left to right, 90 down; Hangul the other way round
+    grad: kid(grad, "a:lin") && { angle: (450 - (num(kid(grad, "a:lin"), "ang") || 0) / 60000) % 360, colors: stops.map((s) => drawColor(s, theme)).filter(Boolean) },
+    clear: Math.round(255 * (1 - (num(find(paint, "a:alpha")[0], "val") ?? 100000) / 100000)),
+    head: arrow("a:headEnd"), tail: arrow("a:tailEnd"),
     line: kid(ln, "a:noFill") ? undefined : drawColor(kid(ln, "a:solidFill"), theme) || ref("a:lnRef"),
-    lineW: (num(ln, "w") || 9525) / HU_EMU, dash: /dot/i.test(dash) && !/dash/i.test(dash) ? "DOT" : /dash/i.test(dash) ? "DASH" : "SOLID",
-    round: val(kid(spPr, "a:prstGeom"), "prst") === "roundRect",
+    lineW: (num(ln, "w") || 9525) / HU_EMU, dash: LINE_DASH[dash] || "SOLID",
     vAlign: { ctr: "CENTER", b: "BOTTOM" }[body?.attrs.anchor] || "TOP",
     inset: [inset("lIns", 91440), inset("rIns", 91440), inset("tIns", 45720), inset("bIns", 45720)],
   };
@@ -421,39 +431,89 @@ function readPictures(el, ctx) {
     return out;
   }
   const box = kid(el, "wp:inline") || kid(el, "wp:anchor");
-  const pics = find(box, "pic:pic"), shapes = find(box, "wps:wsp");
-  const boxes = shapes.filter((s) => kid(kid(s, "wps:txbx"), "w:txbxContent"));
-  ctx.skipped += shapes.length - boxes.length + (pics.length || shapes.length ? 0 : 1);
-  const ext = kid(box, "wp:extent");
-  const cx = num(ext, "cx") || 0, cy = num(ext, "cy") || 0;
-  const group = kid(find(box, "wpg:wgp")[0], "wpg:grpSpPr");
-  const chExt = find(group, "a:chExt")[0];
-  const sizeOf = (xfrm) => {
-    let w = cx, h = cy;
-    if (group) {
-      // ponytail: grouped pictures keep their size but are set side by side; nested group scales ignored
-      const e = kid(xfrm, "a:ext");
-      w = (num(e, "cx") || 0) * (cx / (num(chExt, "cx") || cx)); h = (num(e, "cy") || 0) * (cy / (num(chExt, "cy") || cy));
+  const ext = kid(box, "wp:extent"), cx = num(ext, "cx") || 0, cy = num(ext, "cy") || 0;
+  const parts = [], more = { ctx, add: (relId, x) => { const n = out.length; add(relId, x.w, x.h, x); if (out.length > n) parts.push(out.pop()); } };
+  const known = readParts(kid(kid(box, "a:graphic"), "a:graphicData"), null, { cx, cy }, parts, more);
+  if (!known) ctx.skipped++; // a chart, SmartArt
+  if (!parts.length) return out;
+  // The parts decide the size: turned ones reach over the edge of their box
+  const x0 = Math.min(...parts.map((p) => p.x)), y0 = Math.min(...parts.map((p) => p.y));
+  for (const p of parts) { p.x -= x0; p.y -= y0; }
+  const anchor = box.name === "wp:anchor" ? readAnchor(box) : undefined;
+  if (anchor) for (const [k, d] of [["h", x0], ["v", y0]]) if (!anchor[k].align) anchor[k].off += Math.round(d);
+  const w = Math.max(...parts.map((p) => p.x + p.w)), h = Math.max(...parts.map((p) => p.y + p.h));
+  if (!(w > 0 || h > 0)) return out;
+  return [parts.length === 1 ? { ...parts[0], anchor } : { w, h, anchor, parts }];
+}
+
+const times = (a, b) => [a[0] * b[0] + a[1] * b[3], a[0] * b[1] + a[1] * b[4], a[0] * b[2] + a[1] * b[5] + a[2], a[3] * b[0] + a[4] * b[3], a[3] * b[1] + a[4] * b[4], a[3] * b[2] + a[4] * b[5] + a[5]];
+// From a box of w x h at 0,0 to where an a:xfrm puts it: flipped and turned around its middle
+function boxMatrix(xfrm, w, h, x, y) {
+  const on = (k) => /^(1|true)$/.test(xfrm?.attrs[k] || ""), t = ((num(xfrm, "rot") || 0) / 10800000) * Math.PI;
+  const [fx, fy, c, s] = [on("flipH") ? -1 : 1, on("flipV") ? -1 : 1, Math.cos(t), Math.sin(t)];
+  const m = [c * fx, -s * fy, 0, s * fx, c * fy, 0];
+  return times([1, 0, x + w / 2, 0, 1, y + h / 2], times(m, [1, 0, -w / 2, 0, 1, -h / 2]));
+}
+
+// The shapes and pictures of a drawing, groups in groups included, each where it ends up in HWPUNIT.
+// up: matrix (EMU) of the group around them, null at the top. False if there is something unknown.
+function readParts(el, up, size, out, more) {
+  const { ctx } = more;
+  let known = false;
+  for (let k of kids(el)) {
+    if (k.name === "mc:AlternateContent") k = kid(k, "mc:Choice") || kid(k, "mc:Fallback");
+    if (k.name === "wpg:wgp" || k.name === "wpg:grpSp" || k.name === "wpc:wpc" || /^mc:/.test(k.name)) {
+      const x = kid(kid(k, "wpg:grpSpPr"), "a:xfrm");
+      let m = up || [1, 0, 0, 0, 1, 0];
+      if (x) {
+        const [off, ext, cOff, cExt] = ["a:off", "a:ext", "a:chOff", "a:chExt"].map((n) => kid(x, n));
+        const w = up ? num(ext, "cx") || 0 : size.cx, h = up ? num(ext, "cy") || 0 : size.cy;
+        const kx = w / (num(cExt, "cx") || w || 1), ky = h / (num(cExt, "cy") || h || 1);
+        m = times(m, times(boxMatrix(x, w, h, up ? num(off, "x") || 0 : 0, up ? num(off, "y") || 0 : 0), [kx, 0, -kx * (num(cOff, "x") || 0), 0, ky, -ky * (num(cOff, "y") || 0)]));
+      }
+      readParts(k, m, size, out, more);
+      known = true;
+      continue;
     }
-    if (num(xfrm, "rot")) ctx.rotated++;
-    return { w: w / HU_EMU, h: h / HU_EMU };
-  };
-  const anchor = box.name === "wp:anchor" && !group ? readAnchor(box) : undefined;
-  for (const s of boxes) {
-    const size = sizeOf(kid(kid(s, "wps:spPr"), "a:xfrm"));
-    if (size.w > 0 && size.h > 0) out.push({ ...size, anchor, ...readBox(s, ctx) });
-    else ctx.skipped++;
-  }
-  for (const pic of pics) {
-    const { w, h } = sizeOf(kid(kid(pic, "pic:spPr"), "a:xfrm"));
-    const fill = kid(pic, "pic:blipFill"), src = kid(fill, "a:srcRect");
-    const crop = ["l", "t", "r", "b"].map((k) => Math.max(0, (num(src, k) || 0) / 100000));
-    add(kid(fill, "a:blip")?.attrs["r:embed"], w, h, {
-      crop: crop.some(Boolean) && crop[0] + crop[2] < 1 && crop[1] + crop[3] < 1 ? crop : undefined,
-      anchor,
+    const pic = k.name === "pic:pic";
+    if (!pic && k.name !== "wps:wsp") continue;
+    known = true;
+    const spPr = kid(k, pic ? "pic:spPr" : "wps:spPr"), x = kid(spPr, "a:xfrm"), off = kid(x, "a:off"), ext = kid(x, "a:ext");
+    const bw = up ? num(ext, "cx") || 0 : size.cx, bh = up ? num(ext, "cy") || 0 : size.cy;
+    const m = times(up || [1, 0, 0, 0, 1, 0], boxMatrix(x, bw, bh, up ? num(off, "x") || 0 : 0, up ? num(off, "y") || 0 : 0));
+    const to = ([px, py]) => [(m[0] * px + m[1] * py + m[2]) / HU_EMU, (m[3] * px + m[4] * py + m[5]) / HU_EMU];
+    const w = (bw * Math.hypot(m[0], m[3])) / HU_EMU, h = (bh * Math.hypot(m[1], m[4])) / HU_EMU, mid = to([bw / 2, bh / 2]);
+    const rot = (Math.round((Math.atan2(m[3], m[0]) * 180) / Math.PI) + 360) % 360;
+    // x, y, w, h: the space it takes; box: its own size, turned by rot in that space
+    const t = (rot * Math.PI) / 180, [c, s] = [Math.abs(Math.cos(t)), Math.abs(Math.sin(t))], tw = w * c + h * s, th = w * s + h * c;
+    const upright = { x: mid[0] - tw / 2, y: mid[1] - th / 2, w: tw, h: th, ...(rot ? { rot, box: [w, h] } : {}) };
+    if (pic) {
+      const fill = kid(k, "pic:blipFill"), src = kid(fill, "a:srcRect");
+      const crop = ["l", "t", "r", "b"].map((s) => Math.max(0, (num(src, s) || 0) / 100000));
+      more.add(kid(fill, "a:blip")?.attrs["r:embed"], { ...upright, crop: crop.some(Boolean) && crop[0] + crop[2] < 1 && crop[1] + crop[3] < 1 ? crop : undefined });
+      continue;
+    }
+    const look = readBox(k, ctx), prst = kid(spPr, "a:prstGeom"), name = prst?.attrs.prst;
+    if (!look.blocks && !look.fill && !look.line) continue; // nothing to see
+    if (look.blocks && rot) ctx.rotated++;
+    const box = /^(rect|flowChartProcess)$/.test(name) ? "rect" : /^(roundRect|flowChartAlternateProcess|flowChartTerminator)$/.test(name) ? "round" : /^(ellipse|flowChartConnector)$/.test(name) ? "ellipse" : "";
+    if (box && (look.blocks || rot % 180 === 0)) { out.push({ ...upright, ...look, round: box === "round", ellipse: box === "ellipse" }); continue; }
+    const adj = Object.fromEntries(find(kid(prst, "a:avLst"), "a:gd").map((g) => [g.attrs.name, g.attrs.fmla]));
+    const paths = box === "ellipse" ? [{ pts: ellipsePoints(bw, bh), closed: true, filled: true }] : box ? [{ pts: [[0, 0], [bw, 0], [bw, bh], [0, bh]], closed: true, filled: true }]
+      : name ? presetPaths(name, bw, bh, adj) : customPaths(kids(kid(kid(spPr, "a:custGeom"), "a:pathLst"), "a:path"), bw, bh);
+    if (!paths?.length) {
+      if (look.blocks) out.push({ ...upright, ...look }); // its text in a plain box
+      else ctx.skipped++;
+      continue;
+    }
+    paths.forEach((p, i) => {
+      const pts = p.pts.map(to), [xs, ys] = [0, 1].map((n) => pts.map((q) => q[n])), px = Math.min(...xs), py = Math.min(...ys);
+      if (p.closed) pts.push(pts[0]);
+      const part = { ...look, blocks: i ? undefined : look.blocks, fill: p.filled ? look.fill : undefined, x: px, y: py, w: Math.max(...xs) - px, h: Math.max(...ys) - py, pts: pts.map(([a, b]) => [a - px, b - py]) };
+      if (part.fill || part.line || part.blocks) out.push(part);
     });
   }
-  return out;
+  return known;
 }
 
 const H_REL = { page: "PAPER", margin: "PAGE", column: "COLUMN", character: "PARA" };
@@ -1044,49 +1104,71 @@ function pixels(d) {
 class Pictures {
   constructor(read) { this.read = read; this.maxH = 0; this.items = new Map(); this.seq = 0; }
   write(img, maxW, head) {
-    if (!img.blocks && !this.items.has(img.file)) this.items.set(img.file, { id: `image${this.items.size + 1}`, ext: img.file.split(".").pop().toLowerCase(), px: pixels(this.read(img.file) || []) });
-    const id = this.items.get(img.file)?.id;
     const a = img.anchor;
     // Floating pictures may sit in the margins; inline ones must fit the column or cell
     const fit = a ? 1 : Math.min(1, maxW / img.w, this.maxH / img.h);
     const w = Math.max(1, Math.round(img.w * fit)), h = Math.max(1, Math.round(img.blocks ? img.h : img.h * fit)); // a narrower box needs its height
-    const [l, t, r, b] = img.crop || [0, 0, 0, 0];
-    // The clip counts in the picture's own size, 75 to a pixel: HWPX files get away with other units, HWP files do not
-    const px = this.items.get(img.file)?.px;
-    const [fw, fh] = px?.[0] && px[1] ? px.map((v) => v * 75) : [Math.round(w / (1 - l - r)), Math.round(h / (1 - t - b))];
-    const n = 2000000 + ++this.seq;
     const u32 = (v) => v >>> 0; // Hangul stores negative offsets as unsigned
     const I = 'e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"';
     let [dl, dr, dt, db] = a?.dist || [0, 0, 0, 0];
     // Hangul aligns the outer margin, Word the picture itself
     if (a?.h.align === "RIGHT") dr = 0; else if (a?.h.align === "LEFT") dl = 0;
     const pos = a
-      ? `treatAsChar="0" affectLSpacing="0" flowWithText="${a.v.rel === "PARA" ? 1 : 0}" allowOverlap="1" holdAnchorAndSO="0" vertRelTo="${a.v.rel}" horzRelTo="${a.h.rel}" vertAlign="${a.v.align || "TOP"}" horzAlign="${a.h.align || "LEFT"}" vertOffset="${u32(a.v.off)}" horzOffset="${u32(a.h.off)}"`
+      ? `treatAsChar="0" affectLSpacing="0" flowWithText="${a.v.rel === "PARA" && !/TEXT$/.test(a.wrap) ? 1 : 0}" allowOverlap="1" holdAnchorAndSO="0" vertRelTo="${a.v.rel}" horzRelTo="${a.h.rel}" vertAlign="${a.v.align || "TOP"}" horzAlign="${a.h.align || "LEFT"}" vertOffset="${u32(a.v.off)}" horzOffset="${u32(a.h.off)}"`
       : 'treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="PARA" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"';
-    const common = `id="${n}" zOrder="${a ? this.seq : 0}" numberingType="PICTURE" textWrap="${a?.wrap || "TOP_AND_BOTTOM"}" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="${n}" xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core"`;
     const place = `<hp:sz width="${w}" widthRelTo="ABSOLUTE" height="${h}" heightRelTo="ABSOLUTE" protect="0"/><hp:pos ${pos}/><hp:outMargin left="${dl}" right="${dr}" top="${dt}" bottom="${db}"/>`;
-    if (img.blocks) {
-      const [il, ir, it, ib] = img.inset.map(Math.round), text = img.blocks[0];
-      const lead = text?.kind === "p" && img.vAlign === "TOP" ? halfLead(text.pp, lineShape(text)) : 0;
-      const inner = Math.max(w - il - ir, 1000);
-      return `<hp:rect ${common} ratio="${img.round ? 20 : 0}"><hp:offset x="0" y="0"/><hp:orgSz width="${w}" height="${h}"/><hp:curSz width="${w}" height="${h}"/><hp:flip horizontal="0" vertical="0"/>`
-        + `<hp:rotationInfo angle="0" centerX="${w >> 1}" centerY="${h >> 1}" rotateimage="1"/><hp:renderingInfo><hc:transMatrix ${I}/><hc:scaMatrix ${I}/><hc:rotMatrix ${I}/></hp:renderingInfo>`
-        + `<hp:lineShape color="${img.line || "#000000"}" width="${img.line ? Math.round(img.lineW) : 0}" style="${img.line ? img.dash : "NONE"}" endCap="FLAT" headStyle="NORMAL" tailStyle="NORMAL" headfill="1" tailfill="1" headSz="MEDIUM_MEDIUM" tailSz="MEDIUM_MEDIUM" outlineStyle="NORMAL" alpha="0"/>`
-        + (img.fill ? `<hc:fillBrush><hc:winBrush faceColor="${img.fill}" hatchColor="#000000" alpha="0"/></hc:fillBrush>` : "")
-        + '<hp:shadow type="NONE" color="#000000" offsetX="0" offsetY="0" alpha="0"/>'
-        + `<hp:drawText lastWidth="${w}" name="" editable="0">${subList(writeBlocks(img.blocks, head, inner), `vertAlign="${img.vAlign}" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0"`)}<hp:textMargin left="${il}" right="${ir}" top="${it + lead}" bottom="${ib}"/></hp:drawText>`
-        + `<hc:pt0 x="0" y="0"/><hc:pt1 x="${w}" y="0"/><hc:pt2 x="${w}" y="${h}"/><hc:pt3 x="0" y="${h}"/>${place}</hp:rect>`;
+    const wrap = a?.wrap || "TOP_AND_BOTTOM";
+    const scaled = (p) => ({ ...p, box: p.box?.map((v) => v * fit), pts: p.pts?.map((q) => q.map((v) => v * fit)) });
+    if (!img.parts) return this.part({ ...scaled(img), x: 0, y: 0, w, h }, this.attrs(a ? this.seq + 1 : 0, wrap, 0), place, head);
+    const inside = img.parts.map((p) => this.part({ ...scaled(p), x: p.x * fit, y: p.y * fit, w: p.w * fit, h: p.h * fit }, this.attrs(0, wrap, 1), "", head)).join("");
+    return `<hp:container ${this.attrs(a ? this.seq + 1 : 0, wrap, 0)}>${frame({ x: 0, y: 0, w, h })}${inside}${place}</hp:container>`;
+  }
+  attrs(z, wrap, level) {
+    const n = 2000000 + ++this.seq;
+    return `id="${level ? 0 : n}" zOrder="${z}" numberingType="PICTURE" textWrap="${wrap}" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="${level}" instid="${n}" xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core"`;
+  }
+  // One shape or picture; place is empty inside a group
+  part(p, attrs, place, head) {
+    const [w, h] = (p.box || [p.w, p.h]).map(Math.round), box = frame(p);
+    if (!p.file) {
+      const arrow = (on) => (on ? "ARROW" : "NORMAL");
+      const line = `<hp:lineShape color="${p.line || "#000000"}" width="${p.line ? Math.round(p.lineW) : 0}" style="${p.line ? p.dash : "NONE"}" endCap="FLAT" headStyle="${arrow(p.head)}" tailStyle="${arrow(p.tail)}" headfill="1" tailfill="1" headSz="SMALL_SMALL" tailSz="SMALL_SMALL" outlineStyle="NORMAL" alpha="0"/>`;
+      const shadow = '<hp:shadow type="NONE" color="#000000" offsetX="0" offsetY="0" alpha="0"/>';
+      const pt = (name, [x, y]) => `<hc:${name} x="${Math.round(x)}" y="${Math.round(y)}"/>`;
+      if (p.pts?.length === 2) return `<hp:line ${attrs} isReverseHV="0">${box}${line}${shadow}${pt("startPt", p.pts[0])}${pt("endPt", p.pts[1])}${place}</hp:line>`;
+      let text = "";
+      if (p.blocks) {
+        const [il, ir, it, ib] = p.inset.map(Math.round), top = p.blocks[0];
+        const lead = top?.kind === "p" && p.vAlign === "TOP" ? halfLead(top.pp, lineShape(top)) : 0;
+        text = `<hp:drawText lastWidth="${w}" name="" editable="0">${subList(writeBlocks(p.blocks, head, Math.max(w - il - ir, 1000)), `vertAlign="${p.vAlign}" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0"`)}<hp:textMargin left="${il}" right="${ir}" top="${it + lead}" bottom="${ib}"/></hp:drawText>`;
+      }
+      const body = box + line + (p.fill && p.grad?.colors.length > 1 ? `<hc:fillBrush><hc:gradation type="LINEAR" angle="${Math.round(p.grad.angle)}" centerX="0" centerY="0" step="255" colorNum="${p.grad.colors.length}" stepCenter="50" alpha="${p.clear}">${p.grad.colors.map((c) => `<hc:color value="${c}"/>`).join("")}</hc:gradation></hc:fillBrush>`
+        : p.fill ? `<hc:fillBrush><hc:winBrush faceColor="${p.fill}" hatchColor="#000000" alpha="${p.clear || 0}"/></hc:fillBrush>` : "") + shadow + text;
+      if (p.pts) return `<hp:polygon ${attrs}>${body}${p.pts.map((q) => pt("pt", q)).join("")}${place}</hp:polygon>`;
+      if (p.ellipse) return `<hp:ellipse ${attrs} intervalDirty="0" hasArcPr="0" arcType="NORMAL">${body}${pt("center", [w / 2, h / 2])}${pt("ax1", [w, h / 2])}${pt("ax2", [w / 2, 0])}${["start1", "end1", "start2", "end2"].map((k) => pt(k, [0, 0])).join("")}${place}</hp:ellipse>`;
+      return `<hp:rect ${attrs} ratio="${p.round ? 20 : 0}">${body}${[[0, 0], [w, 0], [w, h], [0, h]].map((q, i) => pt("pt" + i, q)).join("")}${place}</hp:rect>`;
     }
-    return `<hp:pic ${common} reverse="0">`
-      + `<hp:offset x="0" y="0"/><hp:orgSz width="${w}" height="${h}"/><hp:curSz width="${w}" height="${h}"/><hp:flip horizontal="0" vertical="0"/>`
-      + `<hp:rotationInfo angle="0" centerX="${w >> 1}" centerY="${h >> 1}" rotateimage="1"/>`
-      + `<hp:renderingInfo><hc:transMatrix ${I}/><hc:scaMatrix ${I}/><hc:rotMatrix ${I}/></hp:renderingInfo>`
+    if (!this.items.has(p.file)) this.items.set(p.file, { id: `image${this.items.size + 1}`, ext: p.file.split(".").pop().toLowerCase(), px: pixels(this.read(p.file) || []) });
+    const { id, px } = this.items.get(p.file), [l, t, r, b] = p.crop || [0, 0, 0, 0];
+    // The clip counts in the picture's own size, 75 to a pixel: HWPX files get away with other units, HWP files do not
+    const [fw, fh] = px?.[0] && px[1] ? px.map((v) => v * 75) : [Math.round(w / (1 - l - r)), Math.round(h / (1 - t - b))];
+    return `<hp:pic ${attrs} reverse="0">${box}`
       + `<hp:imgRect><hc:pt0 x="0" y="0"/><hc:pt1 x="${w}" y="0"/><hc:pt2 x="${w}" y="${h}"/><hc:pt3 x="0" y="${h}"/></hp:imgRect>`
       + `<hp:imgClip left="${Math.round(fw * l)}" right="${Math.round(fw * (1 - r))}" top="${Math.round(fh * t)}" bottom="${Math.round(fh * (1 - b))}"/>`
       + `<hp:inMargin left="0" right="0" top="0" bottom="0"/><hp:imgDim dimwidth="${fw}" dimheight="${fh}"/>`
       + `<hc:img binaryItemIDRef="${id}" bright="0" contrast="0" effect="REAL_PIC" alpha="0"/><hp:effects/>`
       + `${place}</hp:pic>`;
   }
+}
+
+// Size and position of an object, within its group if it is in one
+function frame({ x, y, w: tw, h: th, box = [tw, th], rot = 0 }) {
+  const [w, h] = box.map(Math.round), t = (rot * Math.PI) / 180, [c, s] = [Math.cos(t), Math.sin(t)];
+  const m = (e3 = 0, e6 = 0) => `e1="1" e2="0" e3="${e3}" e4="0" e5="1" e6="${e6}"`;
+  [x, y] = [x + (tw - w) / 2, y + (th - h) / 2].map(Math.round); // turned around its middle
+  const turn = rot ? `e1="${c}" e2="${-s}" e3="${w / 2 - (c * w) / 2 + (s * h) / 2}" e4="${s}" e5="${c}" e6="${h / 2 - (s * w) / 2 - (c * h) / 2}"` : m();
+  return `<hp:offset x="${x}" y="${y}"/><hp:orgSz width="${w}" height="${h}"/><hp:curSz width="${w}" height="${h}"/><hp:flip horizontal="0" vertical="0"/>`
+    + `<hp:rotationInfo angle="${rot}" centerX="${w >> 1}" centerY="${h >> 1}" rotateimage="1"/><hp:renderingInfo><hc:transMatrix ${m(x, y)}/><hc:scaMatrix ${m()}/><hc:rotMatrix ${turn}/></hp:renderingInfo>`;
 }
 
 const autoNum = (num, type, suffix = "", format = "DIGIT") => `<hp:autoNum num="${num}" numType="${type}"><hp:autoNumFormat type="${format}" userChar="" prefixChar="" suffixChar="${suffix}" supscript="0"/></hp:autoNum>`;
@@ -1289,7 +1371,7 @@ export async function docxToHwpx(bytes) {
   for (const [name, data] of Object.entries(z)) if (!name.endsWith("/")) parts[name] = name === "mimetype" ? [data, { level: 0 }] : data;
   const warnings = [...doc.warnings];
   if (doc.skipped) warnings.push(`차트·도형 등 ${doc.skipped}개는 아직 HWPX로 옮기지 않습니다.`);
-  if (doc.rotated) warnings.push(`그림 ${doc.rotated}개의 회전은 옮기지 않았습니다.`);
+  if (doc.rotated) warnings.push(`돌린 글상자 ${doc.rotated}개는 한글에서 안의 글이 똑바로 서서 보입니다.`);
   return { data: zipSync(parts), warnings };
 }
 
@@ -1352,9 +1434,11 @@ export function applyDocxRuns(bytes, blocks, images = []) {
 // document, each file once. Put both back where they are, keeping kordoc's text to the letter.
 const linkText = (s) => (s || "").replace(/<\/?su[bp]>/g, "").replace(/\[((?:[^[\]]|\[[^[\]]*\])*)\]\(\S*?\)/g, "$1");
 const ownText = (p) => squash(p.runs.filter((r) => !r.marker).map((r) => r.text || "").join(""));
-const boxed = (p) => p.runs.flatMap((r) => r.img?.blocks || []);
+const partsOf = (p) => p.runs.flatMap((r) => (r.img ? r.img.parts || [r.img] : []));
+const boxed = (p) => partsOf(p).flatMap((x) => x.blocks || []);
+const files = (p) => partsOf(p).flatMap((x) => (x.file ? [x.file] : []));
 const parasIn = (bs) => bs.flatMap((b) => (b.kind === "p" ? [b, ...parasIn(boxed(b))] : b.rows.flatMap((r) => r.cells.flatMap((c) => parasIn(c.blocks)))));
-const filesIn = (bs, tables) => bs.flatMap((b) => (b.kind === "p" ? [...b.runs.flatMap((r) => (r.img?.file ? [r.img.file] : [])), ...filesIn(boxed(b), tables)]
+const filesIn = (bs, tables) => bs.flatMap((b) => (b.kind === "p" ? [...files(b), ...filesIn(boxed(b), tables)]
   : tables ? b.rows.flatMap((r) => r.cells.flatMap((c) => filesIn(c.blocks, tables))) : []));
 
 function fillCells(doc, blocks, images) {
@@ -1382,7 +1466,7 @@ function fillCells(doc, blocks, images) {
         if (text === undefined) return null;
         out.push({ type: "paragraph", text });
       }
-      out.push(...filesIn([{ ...b, runs: b.runs.filter((r) => !r.img?.blocks) }]).map(picture));
+      out.push(...files(b).map(picture));
       const box = build(boxed(b), lines);
       if (!box) return null;
       out.push(...box);

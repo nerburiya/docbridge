@@ -454,6 +454,15 @@ for (const sample of samples) {
           const none = ["left", "right", "top", "bottom"].every((s) => has(plain, s, "NONE"));
           check(style && shade && lines && none, `download ${f}: table style (${style}), cell shading (${shade}), borders (${lines}), borderless table (${none})`);
         }
+        if (sample === "shapes.docx") {
+          const groups = xml.match(/<hp:container [\s\S]*?<\/hp:container>/g) || [], count = (tag) => xml.split(`<hp:${tag} `).length - 1;
+          const place = (text) => { const r = xml.split(/(?=<hp:(?:rect|ellipse) )/).find((x) => x.includes(`<hp:t>${text}</hp:t>`)); return /<hp:offset x="(\d+)" y="(\d+)"/.exec(r).slice(1).join(); };
+          const flow = place("접수") === "0,0" && place("검토") === "13000,0" && place("완료") === "26000,0" && groups[0].split('tailStyle="ARROW"').length === 3;
+          const nested = /<hp:offset x="9000" y="0"\/><hp:orgSz width="7500" height="6000"\/>/.test(groups[1]) && !/<hp:container [^>]*groupLevel="1"/.test(xml);
+          const flipped = /<hc:pt x="4000" y="0"\/><hc:pt x="0" y="4000"\/><hc:pt x="4000" y="4000"\/><hc:pt x="4000" y="0"\/>/.test(groups[3]); // the right angle now on the right
+          const open = xml.includes('<hc:pt x="0" y="0"/><hc:pt x="4000" y="0"/><hc:pt x="4000" y="5000"/><hc:pt x="8000" y="5000"/><hp:sz'), dashed = /style="DOT"[^>]*headStyle="ARROW"/.test(xml);
+          check(groups.length === 4 && flow && nested && flipped && open && dashed && count("ellipse") === 4 && count("line") === 4, `download ${f}: ${groups.length} groups, flow chart (${flow}), group in a group (${nested}), flipped (${flipped}), line with corners (${open}), dashes (${dashed}), ${count("ellipse")} ellipses, ${count("line")} lines, ${count("polygon")} polygons`);
+        }
         if (sample === "boxes.docx") {
           const sup = new Set([...strFromU8(z["Contents/header.xml"]).matchAll(/<hh:charPr id="(\d+)"(?:(?!<\/hh:charPr>)[\s\S])*<hh:supscript\/>/g)].map((m) => m[1]));
           check(sup.has(/charPrIDRef="(\d+)"><hp:t>위첨자/.exec(xml)?.[1]), `download ${f}: superscript`);

@@ -246,9 +246,11 @@ function readDrawing(el, ctx) {
   const sz = kid(el, "hp:sz"), pos = kid(el, "hp:pos"), out = kid(el, "hp:outMargin");
   const w = n(sz, "width") || parts[0].w, h = n(sz, "height") || (group ? parts[0].h : 0);
   if (!group && !parts[0].rot) Object.assign(parts[0], { w, h });
+  // Hangul places the space a turned object takes, Word the object before it is turned
+  const lead = !group && parts[0].rot ? { horz: Math.round(parts[0].x), vert: Math.round(parts[0].y) } : { horz: 0, vert: 0 };
   const axis = (dir, none) => {
     const v = at(pos, dir + "Align"), align = v !== none && !(n(pos, dir + "Offset") | 0) ? { LEFT: "left", TOP: "top", CENTER: "center", RIGHT: "right", BOTTOM: "bottom" }[v] : undefined;
-    return { rel: at(pos, dir + "RelTo"), align, off: n(pos, dir + "Offset") | 0 };
+    return { rel: at(pos, dir + "RelTo"), align, off: (n(pos, dir + "Offset") | 0) + lead[dir] };
   };
   return {
     group, parts, w: group ? w : parts[0].w, h: group ? h : parts[0].h,

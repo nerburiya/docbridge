@@ -6,7 +6,8 @@ const EMU = 127; // per HWPUNIT
 const emu = (x) => Math.round(x * EMU);
 const el = (name, attrs, ...kids) => ({ [name]: [{ _attr: attrs }, ...kids.flat().filter(Boolean)] });
 const NS = "http://schemas.openxmlformats.org/drawingml/2006/", WP = "http://schemas.microsoft.com/office/word/2010/";
-const DASH = { DASH: "dash", DOT: "sysDot", DASH_DOT: "dashDot", DASH_DOT_DOT: "lgDashDotDot", LONG_DASH: "lgDash", CIRCLE: "sysDot" };
+// The names do not say what Hangul draws: DASH is dots, DOT short dashes (as with borders)
+const DASH = { DASH: "sysDot", DOT: "dash", DASH_DOT: "dashDot", DASH_DOT_DOT: "lgDashDotDot", LONG_DASH: "lgDash", CIRCLE: "sysDot" };
 const WRAP = { TOP_AND_BOTTOM: "wp:wrapTopAndBottom", SQUARE: "wp:wrapSquare", TIGHT: "wp:wrapSquare", THROUGH: "wp:wrapSquare" };
 const H_REL = { PAPER: "page", PAGE: "margin" }, V_REL = { PAPER: "page", PAGE: "margin" };
 
@@ -31,9 +32,10 @@ function lineOf(l) {
 
 function geometry(s) {
   if (!s.points) return el("a:prstGeom", { prst: s.geom }, el("a:avLst", {}));
+  const open = String(s.points[0]) !== String(s.points.at(-1)); // a line with corners
   const pt = ([x, y]) => el("a:pt", { x: emu(x), y: emu(y) });
   return el("a:custGeom", {}, ...["avLst", "gdLst", "ahLst", "cxnLst"].map((k) => el("a:" + k, {})), el("a:rect", { l: 0, t: 0, r: "r", b: "b" }),
-    el("a:pathLst", {}, el("a:path", { w: emu(s.pointsW), h: emu(s.pointsH) }, el("a:moveTo", {}, pt(s.points[0])), s.points.slice(1).map((p) => el("a:lnTo", {}, pt(p))), el("a:close", {}))));
+    el("a:pathLst", {}, el("a:path", { w: emu(s.pointsW), h: emu(s.pointsH), ...(open ? { fill: "none" } : {}) }, el("a:moveTo", {}, pt(s.points[0])), s.points.slice(1).map((p) => el("a:lnTo", {}, pt(p))), open ? null : el("a:close", {}))));
 }
 
 const xfrm = (s, name = "a:xfrm") => el(name, { ...(s.rot ? { rot: Math.round(s.rot * 60000) } : {}), ...(s.flipH ? { flipH: 1 } : {}), ...(s.flipV ? { flipV: 1 } : {}) },
