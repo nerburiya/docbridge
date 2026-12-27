@@ -50,6 +50,9 @@ main { flex: 1; min-height: 0; width: 100%; padding: 0 20px; }
 #docname { font-weight: 600; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #docmeta { font-size: 13px; white-space: nowrap; }
 
+.feedback { margin-left: auto; font-size: 13px; color: var(--muted); white-space: nowrap; }
+.feedback:hover { color: var(--ink); }
+
 .btn, select { font: inherit; font-size: 14px; border: 1px solid var(--line); background: var(--card); color: var(--ink);
   border-radius: 9px; padding: 8px 14px; cursor: pointer; white-space: nowrap; transition: background .12s; }
 .btn:hover, select:hover { background: var(--hover); }
