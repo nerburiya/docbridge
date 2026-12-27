@@ -139,11 +139,14 @@ for (const sample of samples) {
         const refs = (part(/word\/document\.xml$/).match(/<w:(footnote|endnote)Reference /g) || []).length;
         check(header && number && notes && refs === 3, `download ${f}: header (${header}), page number (${number}), notes (${notes}), ${refs} note marks`);
       } else if (sample === "pictures.hwpx" && f.endsWith(".docx")) {
-        // pictures of one paragraph stay in one paragraph: two inline, three in a cell, two floating 120 pt apart
+        // pictures of one paragraph stay in one paragraph: two inline, three in a cell, two floating 120 pt apart.
+        // The last two paragraphs have pictures among their text
         const paras = strFromU8(unzipSync(bytes)["word/document.xml"]).split("<w:p>").filter((p) => p.includes("<w:drawing>"));
         const counts = paras.map((p) => p.split("<w:drawing>").length - 1);
-        const apart = /<w:tab w:val="left" w:pos="2600"\/>/.test(paras.at(-1)) && /<w:ind w:left="200"\/>/.test(paras.at(-1));
-        check(counts.join() === "2,3,2" && apart, `download ${f}: pictures side by side (${counts}), floating ones keep their distance (${apart})`);
+        const apart = /<w:tab w:val="left" w:pos="2600"\/>/.test(paras[2]) && /<w:ind w:left="200"\/>/.test(paras[2]);
+        const order = (p) => p.replace(/<w:drawing>[\s\S]*?<\/w:drawing>/g, "[]").replace(/<[^>]+>/g, "").replace(/\s+/g, "");
+        const inText = /^문장가운데에\[\]그림이.*뒤쪽에도\[\]작은/.test(order(paras[3])) && order(paras[4]) === "[]그림으로시작하는문단" && paras.slice(3).every((p) => p.includes('w:lineRule="atLeast"'));
+        check(counts.join() === "2,3,2,2,1" && apart && inText, `download ${f}: pictures side by side (${counts}), floating ones keep their distance (${apart}), in the text (${inText})`);
       } else if (sample === "tabs.hwpx" && f.endsWith(".docx")) {
         const xml = strFromU8(unzipSync(bytes)["word/document.xml"]);
         const of = (text) => xml.split("<w:p>").find((p) => p.includes(text)) || "";

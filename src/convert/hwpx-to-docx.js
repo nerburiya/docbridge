@@ -316,6 +316,9 @@ function readCtrl(ctrl, cp, ctx) {
   return out;
 }
 
+// Something to see besides text
+const holds = (r) => r.note || r.field || r.shape || r.pic;
+
 function readParas(list, ctx) {
   const out = [];
   for (const p of kids(list, "hp:p")) {
@@ -330,7 +333,7 @@ function readParas(list, ctx) {
     };
     let cur = { kind: "p", pp, mark, seg, runs: [], pageBreak: at(p, "pageBreak") === "1" };
     const flush = (force) => {
-      if (force || cur.runs.some((r) => r.text.trim() || r.note || r.field || r.shape)) out.push(cur);
+      if (force || cur.runs.some((r) => r.text.trim() || holds(r))) out.push(cur);
       cur = { kind: "p", pp, mark, seg, runs: [], pageBreak: false };
     };
     const start = out.length;
@@ -344,7 +347,7 @@ function readParas(list, ctx) {
       const pos = kid(el, "hp:pos"), om = kid(el, "hp:outMargin"), inline = at(pos, "treatAsChar") === "1", down = at(pos, "vertRelTo") === "PARA" ? Math.max(0, n(pos, "vertOffset") | 0) : 0;
       blocks[0].before = (pp.prev || 0) + n(om, "top") + (inline || isBelow(el) ? 0 : down);
       blocks.at(-1).after = (pp.next || 0) + n(om, "bottom") + (inline && segs.length ? Math.max(0, n(segs.at(-1), "spacing")) : 0);
-      const blank = !cur.runs.some((r) => r.text.trim() || r.note || r.field || r.shape);
+      const blank = !cur.runs.some((r) => r.text.trim() || holds(r));
       // spaces typed to push an inline picture along
       if (inline && blank && blocks[0].kind === "img") blocks[0].pics[0].lead = cur.runs;
       // Pictures of one paragraph stand side by side
@@ -357,6 +360,7 @@ function readParas(list, ctx) {
       else { flush(); out.push(...blocks); }
     };
     let marker = paraMarker(pp.head, ctx);
+    const hasText = kids(p, "hp:run").some((r) => kids(r, "hp:t").some((t) => textOf(t).trim()));
     for (const run of kids(p, "hp:run")) {
       const cp = ctx.head.chars.get(at(run, "charPrIDRef")) || {};
       for (const k of kids(run)) {
@@ -373,6 +377,10 @@ function readParas(list, ctx) {
           cur.runs.push({ ...cp, text: "", shape });
           below.push(...captioned(k, [], ctx));
         }
+        else if (k.name === "hp:pic" && hasText && at(kid(k, "hp:pos"), "treatAsChar") === "1" && !kid(k, "hp:caption")) {
+          const img = readPic(k, ctx); // a letter of the text around it
+          if (img) cur.runs.push({ ...cp, text: "", pic: img.pics[0] });
+        }
         else if (k.name === "hp:pic") place(k, [readPic(k, ctx, pp.align)].filter(Boolean));
         else if (SHAPES.has(k.name)) place(k, readShape(k, ctx));
       }
@@ -382,7 +390,7 @@ function readParas(list, ctx) {
     // The stored line height includes the table or picture that now stands on its own
     if (objects) for (const b of out.slice(start)) if (b.kind === "p" && b.seg === seg) {
       b.seg = undefined;
-      b.thin = !b.runs.some((r) => r.text.trim() || r.note || r.field);
+      b.thin = !b.runs.some((r) => r.text.trim() || r.note || r.field || r.pic);
     }
     out.push(...below);
     // A paragraph that starts with a table or picture passes its page break on
@@ -440,7 +448,7 @@ function readTable(tbl, ctx) {
       // One line in Hangul, and with room to stay so in Word: a fixed row height cuts off a second
       // line. Files without stored line layout tell nothing about the lines.
       const room = (cell.width - n(pad, "left") - n(pad, "right")) * 0.95;
-      cell.oneLine = cell.blocks.every((b) => b.kind === "p" && !b.runs.some((r) => r.shape) && (b.seg ? b.seg.lines <= 1 && textWidth(b) + (b.pp.left || 0) + (b.pp.right || 0) < room : !b.runs.some((r) => r.text)));
+      cell.oneLine = cell.blocks.every((b) => b.kind === "p" && !b.runs.some((r) => r.shape || r.pic) && (b.seg ? b.seg.lines <= 1 && textWidth(b) + (b.pp.left || 0) + (b.pp.right || 0) < room : !b.runs.some((r) => r.text)));
       const bottom = Math.max(0, ...cell.blocks.map((b) => b.seg?.bottom || 0));
       if (cell.blocks.every((b) => b.kind === "p")) cell.height = Math.max(cell.height, bottom + n(pad, "top") + n(pad, "bottom"));
       if (at(tc, "header") === "1") cell.header = true;
@@ -632,7 +640,8 @@ function markRun(m) {
   return m?.size ? { size: Math.round(m.size * 2), font: m.fontH || m.fontL ? { ascii: m.fontL || m.fontH, hAnsi: m.fontL || m.fontH, eastAsia: m.fontH || m.fontL } : undefined } : undefined;
 }
 
-function textRuns(r, ctx) {
+function textRuns(r, ctx, maxW = Infinity) {
+  if (r.pic) return [picture(r.pic, maxW).run];
   if (r.shape) {
     const parts = r.shape.parts.map((p) => {
       if (!p.blocks) return p;
@@ -705,6 +714,8 @@ function paragraph(b, ctx, width) {
   // paragraph at the end of a cell gets just the line height (else rows grow and forms spill).
   const seg = b.seg?.height > 0 ? b.seg : null;
   if (b.runs.some((r) => r.shape && !r.shape.float)) { /* an exact line would cut the shape off */ }
+  // lines without the picture keep the pitch of the text, the one with it grows
+  else if (b.runs.some((r) => r.pic) && pp.lsType === "PERCENT") Object.assign(spacing, { line: Math.round(size * (pp.lsValue || 160) / 100 * 20), lineRule: LineRuleType.AT_LEAST });
   else if (seg && b.lastInCell && seg.lines === 1) Object.assign(spacing, { line: Math.round(seg.height * TW), lineRule: LineRuleType.EXACT });
   else if (seg && pp.lsType === "PERCENT") Object.assign(spacing, { line: Math.round((seg.height + seg.gap) * TW), lineRule: LineRuleType.EXACT });
   else if (pp.lsType === "PERCENT" && pp.lsValue) Object.assign(spacing, { line: Math.round(size * pp.lsValue / 100 * 20), lineRule: LineRuleType.EXACT });
@@ -717,7 +728,7 @@ function paragraph(b, ctx, width) {
     wordWrap: pp.anywhere || undefined, // writes w:wordWrap="0": Hangul text may break inside a word
     widowControl: pp.widow || undefined, keepNext: pp.keepNext || undefined, keepLines: pp.keepLines || undefined,
     run: markRun(b.mark),
-    children: [...(b.back ? [b.back] : []), ...b.runs.flatMap((r) => textRuns(r, ctx))],
+    children: [...(b.back ? [b.back] : []), ...b.runs.flatMap((r) => textRuns(r, ctx, width))],
   });
 }
 
@@ -783,20 +794,24 @@ function table(t, ctx, maxW) {
   });
 }
 
+// 75 HWPUNIT per px at 96 dpi; no wider than the column. w: in twips
+function picture(p, maxW) {
+  let w = p.w / 75 || 300, h = p.h / 75 || 200;
+  if (w > maxW / 15) { h *= maxW / 15 / w; w = maxW / 15; }
+  return { w: Math.round(w * 15), run: new ImageRun({ type: p.type, data: p.data, transformation: { width: Math.round(w), height: Math.round(h) } }) };
+}
+
 function image(b, ctx, maxW) {
   const runs = [], tabStops = [];
   let left = 0, end = 0; // of the first picture; of the picture before, in twips
   for (const p of b.pics) {
-    // 75 HWPUNIT per px at 96 dpi; fit the column
-    let w = p.w / 75 || 300, h = p.h / 75 || 200;
-    const maxPx = maxW / 15;
-    if (w > maxPx) { h *= maxPx / w; w = maxPx; }
-    const x = Math.max(0, Math.min(Math.round((p.x || 0) * TW), maxW - Math.round(w * 15)));
+    const { w, run } = picture(p, maxW);
+    const x = Math.max(0, Math.min(Math.round((p.x || 0) * TW), maxW - w));
     if (!runs.length) left = end = x;
     else if (x > end + 10) { tabStops.push({ type: TabStopType.LEFT, position: x }); runs.push(new TextRun({ children: [new Tab()] })); end = x; }
     runs.push(...(p.lead || []).flatMap((r) => textRuns(r, ctx)));
-    runs.push(new ImageRun({ type: p.type, data: p.data, transformation: { width: Math.round(w), height: Math.round(h) } }));
-    end += Math.round(w * 15);
+    runs.push(run);
+    end += w;
   }
   return new Paragraph({ pageBreakBefore: b.pageBreak || undefined, spacing: { before: Math.round((b.before || 0) * TW), after: Math.round((b.after || 0) * TW) }, alignment: ALIGN[b.align], indent: left ? { left } : undefined, tabStops: tabStops.length ? tabStops : undefined, children: runs });
 }
