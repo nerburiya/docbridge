@@ -1,5 +1,6 @@
 // All document work runs here, off the UI thread.
 // Messages in:  { id, cmd: "open", name, bytes } | { id, cmd: "diff", a, b }
+//             | { id, cmd: "other", doc, name, bytes }: a second file to compare with
 //             | { id, cmd: "hwp", doc, bytes, warnings }: finish the HWP tab with the file pages-worker.js made
 // Messages out: { id, ok: true, result } | { id, ok: false, error }
 
@@ -130,6 +131,14 @@ async function open(id, name, bytes) {
   return { id, name, base, type, version: VERSION, totalMs: Math.round(now() - t0), tabs };
 }
 
+async function addOther({ doc, name, bytes }) {
+  const r = await reread(new Uint8Array(bytes));
+  if (current?.id !== doc) throw new Error("다른 문서를 열었습니다");
+  const tab = { key: "other", label: name, blocks: r.blocks };
+  current.tabs.set("other", tab);
+  return tab;
+}
+
 async function addHwp({ doc, bytes, warnings }) {
   if (current?.id !== doc) throw new Error("다른 문서를 열었습니다");
   const { from } = current.tabs.get("hwp"), src = current.tabs.get(from);
@@ -151,6 +160,7 @@ self.onmessage = async (ev) => {
     let result;
     if (cmd === "open") result = await open(id, ev.data.name, new Uint8Array(ev.data.bytes));
     else if (cmd === "diff") result = diff(ev.data.a, ev.data.b);
+    else if (cmd === "other") result = await addOther(ev.data);
     else if (cmd === "hwp") result = await addHwp(ev.data);
     else throw new Error("unknown command " + cmd);
     self.postMessage({ id, ok: true, result });

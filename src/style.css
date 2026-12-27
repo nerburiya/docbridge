@@ -86,6 +86,7 @@ main { flex: 1; width: 100%; max-width: 1400px; margin: 0 auto; padding: 0 20px 
 .paper :is(td, th).focus { outline-offset: -2px; }
 
 .cmpbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+.cmpbar select { max-width: 260px; text-overflow: ellipsis; }
 .vs { color: var(--muted); }
 .stats { display: flex; gap: 6px; margin-left: auto; font-size: 13px; }
 .chip { padding: 4px 10px; border-radius: 999px; background: #fff; border: 1px solid var(--line); }

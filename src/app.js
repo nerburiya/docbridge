@@ -38,7 +38,7 @@ function toast(msg) {
   clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), 4000);
 }
 const busy = (on, text = "변환 중…") => { $("busy").hidden = !on; $("busytext").textContent = text; };
-const tabByKey = (k) => state.doc?.tabs.find((t) => t.key === k);
+const tabByKey = (k) => (k === "other" ? state.doc?.other : state.doc?.tabs.find((t) => t.key === k));
 const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
 function releaseUrls() { stopPages(); state.urls.forEach(URL.revokeObjectURL); state.urls = []; }
 
@@ -127,8 +127,14 @@ async function makeHwp(tab) {
 }
 
 // ---- open --------------------------------------------------------------------
+function readable(name) {
+  const ok = /\.(hwp|hwpx|docx)$/i.test(name);
+  if (!ok) toast("hwp, hwpx, docx 파일만 열 수 있습니다");
+  return ok;
+}
+
 async function openFile(name, buffer) {
-  if (!/\.(hwp|hwpx|docx)$/i.test(name)) { toast("hwp, hwpx, docx 파일만 열 수 있습니다"); return; }
+  if (!readable(name)) return;
   busy(true, `${name} 읽는 중…`);
   try {
     const doc = await call("open", { name, bytes: buffer }, [buffer]);
@@ -214,7 +220,7 @@ $("download").addEventListener("click", () => {
 });
 
 // ---- compare view ------------------------------------------------------------
-const comparable = () => state.doc.tabs.filter((t) => t.blocks && !t.error);
+const comparable = () => [...state.doc.tabs, ...(state.doc.other ? [state.doc.other] : [])].filter((t) => t.blocks && !t.error);
 
 function buildCompareSelects() {
   const kept = state.mode === "compare" ? [$("left").value, $("right").value] : []; // an HWP file may arrive during a comparison
@@ -225,6 +231,22 @@ function buildCompareSelects() {
   $("left").value = pick(kept[0], 0);
   $("right").value = pick(kept[1], 1);
 }
+
+// A second file, such as a later version of the document; it only takes part in the comparison
+$("other").addEventListener("change", async (e) => {
+  const f = e.target.files?.[0], doc = state.doc;
+  e.target.value = "";
+  if (!f || !readable(f.name)) return;
+  busy(true, `${f.name} 읽는 중…`);
+  try {
+    const bytes = await f.arrayBuffer();
+    doc.other = await call("other", { doc: doc.id, name: f.name, bytes }, [bytes]);
+    if (state.doc !== doc) return;
+    buildCompareSelects();
+    $("left").value = "original"; $("right").value = "other";
+    await showCompare();
+  } catch (err) { toast(`${f.name}: ${err.message}`); } finally { busy(false); }
+});
 
 // The block or table cell a line came from; the one around it if that is not drawn by itself
 function placeIn(pane, at) {

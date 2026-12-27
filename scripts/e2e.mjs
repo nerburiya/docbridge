@@ -13,7 +13,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import puppeteer from "puppeteer-core";
 import { parse, validateHwpx } from "kordoc";
-import { unzipSync, strFromU8 } from "fflate";
+import { unzipSync, zipSync, strFromU8, strToU8 } from "fflate";
 import { compareBlocks } from "../src/compare.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -186,6 +186,22 @@ for (const sample of samples) {
     await page.waitForFunction(() => document.querySelectorAll("#stats .chip").length === 4, { timeout: 30000 });
     const same = await page.$eval("#stats", (s) => s.innerText.replace(/\s+/g, " "));
     check(/달라짐 0 왼쪽만 0 오른쪽만 0/.test(same), `compare HWPX ↔ HWP: ${same}`);
+  }
+
+  // Comparing with another file: a later version with one cell changed, and the same text in another format
+  if (sample === "tables.docx" || sample === "sections.docx") {
+    let file = path.join(dl, "sections.hwp"), want = "달라짐 0 왼쪽만 0 오른쪽만 0", cells = "";
+    if (sample === "tables.docx") {
+      const z = unzipSync(await readFile(path.join(root, "samples", sample)));
+      z["word/document.xml"] = strToU8(strFromU8(z["word/document.xml"]).replace(">2-3<", ">바뀐 값<"));
+      file = path.join(out, "수정본.docx"); want = "달라짐 1 왼쪽만 0 오른쪽만 0"; cells = "2-3|바뀐 값";
+      await writeFile(file, zipSync(z));
+    }
+    await page.$eval("#stats", (s) => { s.innerHTML = ""; });
+    await (await page.$("#other")).uploadFile(file);
+    await page.waitForFunction(() => document.querySelectorAll("#stats .chip").length === 4 && document.getElementById("busy").hidden, { timeout: 30000 });
+    const got = await page.evaluate(() => ({ stats: document.getElementById("stats").innerText.replace(/\s+/g, " "), right: document.getElementById("right").selectedOptions[0].text, cells: [...document.querySelectorAll(".paper .modified")].map((e) => e.innerText.trim()).join("|") }));
+    check(got.stats.includes(want) && got.right === path.basename(file) && got.cells === cells, `compare with ${got.right}: ${got.stats}, marked "${got.cells}"`);
   }
 
   // Validate the downloaded files outside the browser

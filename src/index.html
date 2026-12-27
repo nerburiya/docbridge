@@ -77,6 +77,10 @@
           <select id="left" aria-label="왼쪽 문서"></select>
           <span class="vs">↔</span>
           <select id="right" aria-label="오른쪽 문서"></select>
+          <label class="btn" title="수정한 문서처럼 다른 파일을 하나 더 열어 원본과 비교합니다">
+            다른 파일과 비교
+            <input id="other" type="file" accept=".hwp,.hwpx,.docx" hidden>
+          </label>
           <div id="stats" class="stats"></div>
           <button id="next" class="btn" type="button">다음 차이 ↓</button>
         </div>
