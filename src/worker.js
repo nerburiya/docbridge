@@ -3,6 +3,7 @@
 //             | { id, cmd: "hwp", doc, bytes, warnings }: finish the HWP tab with the file pages-worker.js made
 // Messages out: { id, ok: true, result } | { id, ok: false, error }
 
+import "../shims/jszip.js";
 import { parse, convertToHwpx, markdownToHwpx, VERSION } from "kordoc";
 import { blocksToDocx } from "./convert/docx-writer.js";
 import { docxToHwpx, applyDocxRuns } from "./convert/docx-to-hwpx.js";

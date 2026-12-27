@@ -106,6 +106,11 @@ for (const sample of samples) {
       const shown = await page.$$eval("#pane img", (is) => is.length);
       check(shown === 5, `tab ${t.label}: shows ${shown} of 5 pictures`);
     }
+    if (sample === "pictures.hwpx" && t.key === "original") {
+      // stored without compression, as Hangul does with JPEG
+      const shown = await page.$$eval("#pane img", (is) => is.length), lost = await page.$eval("#pane", (p) => p.innerText.includes("[이미지"));
+      check(shown === 10 && !lost, `tab ${t.label}: shows ${shown} of 10 pictures`);
+    }
     if (shots) await page.screenshot({ path: path.join(out, `${sample}-${t.key}.png`), fullPage: true });
     // page view: right number of pages, the first one really drawn, only near ones drawn
     const hwp = /^hwpx?$/.test(t.key) || (t.key === "original" && !sample.endsWith(".docx"));

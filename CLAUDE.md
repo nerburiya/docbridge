@@ -44,6 +44,7 @@ kordoc(4.25.97, 버전 고정)은 Node 전용으로 배포된다. `build.mjs`가
 
 - `zlib` → `shims/zlib.js`: fflate로 동기 압축·해제. kordoc이 HWP 스트림 끝 손상을 검사할 때 쓰는 `inflateRawSync(data, { info: true })`는 소비한 입력 바이트 수(`engine.bytesWritten`)가 필요해서 이 경우만 pako로 처리한다. 이걸 빼면 HWP 5 DocInfo를 못 읽는다. `finishFlush: Z_SYNC_FLUSH`(잘린 데이터를 되는 만큼 풀기)도 지원해야 한다. kordoc이 HWP 그림의 앞 1KB만 풀어 종류를 알아내므로, 빼면 압축해서 1KB가 넘는 그림이 "알 수 없는 이미지 형식"이 된다.
 - `module` → `shims/module.js`: kordoc이 `createRequire(import.meta.url)("cfb")`를 쓰므로 cfb를 돌려주는 가짜 require.
+- `shims/jszip.js`(`worker.js`가 불러온다): 압축 없이 저장된 ZIP 항목을 읽는 JSZip `nodeStream`을 브라우저용으로 바꾼다. 한글은 JPG를 압축하지 않고 넣으므로, 빼면 HWPX 미리보기에 그림 대신 "[이미지: image13]"이 나온다.
 - `buffer`, `path`, `util`, `events`, `stream`, `process` → npm 브라우저 대체 패키지.
 - 그 밖의 Node 전용 모듈(`fs`, `child_process`, `net` 등) → `shims/stub.cjs`: 불러오기는 되지만 호출하면 오류. esbuild가 이름 있는 import를 연결할 수 있게 `ownKeys`로 이름 목록을 노출한다.
 - 무거운 선택 의존성(`@rhwp/core`, puppeteer-core, onnxruntime, MCP SDK, commander 등)은 번들에서 뺀다.
