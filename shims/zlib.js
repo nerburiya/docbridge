@@ -5,9 +5,18 @@ import * as pako from "pako";
 const u8 = (d) => (d instanceof Uint8Array ? d : new Uint8Array(d));
 const B = (d) => Buffer.from(d.buffer, d.byteOffset, d.byteLength);
 
+// Node's { finishFlush: Z_SYNC_FLUSH } unpacks as much as there is of cut-off data;
+// kordoc looks at the first 1 KB of a picture in an HWP file that way.
+const part = (Stream, d) => {
+  const out = [];
+  new Stream((chunk) => out.push(chunk)).push(u8(d), false);
+  return Buffer.concat(out.map(B));
+};
+
 // Node's { info: true } also reports how many input bytes were consumed;
 // kordoc uses that to spot damaged stream tails, so this path goes through pako.
 export const inflateRawSync = (d, o) => {
+  if (o?.finishFlush === constants.Z_SYNC_FLUSH) return part(F.Inflate, d);
   if (o && o.info) {
     const inf = new pako.Inflate({ raw: true });
     inf.push(u8(d), true);
@@ -17,7 +26,7 @@ export const inflateRawSync = (d, o) => {
   return B(F.inflateSync(u8(d)));
 };
 export const deflateRawSync = (d, o) => B(F.deflateSync(u8(d), { level: o?.level ?? 6 }));
-export const inflateSync = (d) => B(F.unzlibSync(u8(d)));
+export const inflateSync = (d, o) => (o?.finishFlush === constants.Z_SYNC_FLUSH ? part(F.Unzlib, d) : B(F.unzlibSync(u8(d))));
 export const deflateSync = (d, o) => B(F.zlibSync(u8(d), { level: o?.level ?? 6 }));
 export const gunzipSync = (d) => B(F.gunzipSync(u8(d)));
 export const gzipSync = (d) => B(F.gzipSync(u8(d)));

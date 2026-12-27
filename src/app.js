@@ -16,17 +16,17 @@ function connect(file) {
     pending.delete(m.id);
     m.ok ? p.resolve(m.result) : p.reject(new Error(m.error));
   };
+  const drop = (err) => { for (const p of pending.values()) p.reject(err); pending.clear(); };
   worker.onerror = (e) => {
     const err = new Error("작업 스레드 오류: " + (e.message || "불러오지 못했습니다"));
     toast(err.message);
-    for (const p of pending.values()) p.reject(err);
-    pending.clear();
+    drop(err);
   };
   const call = (cmd, payload, transfer = []) => new Promise((resolve, reject) => {
     pending.set(++seq, { resolve, reject });
     worker.postMessage({ id: seq, cmd, ...payload }, transfer);
   });
-  return { call, stop: () => worker.terminate() };
+  return { call, stop: () => { worker.terminate(); drop(new Error("작업이 중단되었습니다. 다시 시도하세요")); } };
 }
 const { call } = connect("./worker.js");
 
@@ -54,15 +54,15 @@ const hasPages = (tab) => /^hwpx?$/.test(tab.ext) && !!tab.bytes;
 let pagesWorker = null; // started on first use
 let pagesRun = 0;       // a newer view makes older answers void
 let pagesSeen = null;
+// WASM may be broken after an error, and a failed download is worth another try
+function dropPagesWorker(w) { if (pagesWorker === w) pagesWorker = null; w.stop(); }
 function stopPages() { pagesRun++; pagesSeen?.disconnect(); pagesSeen = null; }
 
 async function showPages(el, tab) {
   const run = pagesRun;
   const mine = pagesWorker ??= connect("./pages-worker.js");
   const fail = (e) => {
-    // WASM may be broken after an error, and a failed download is worth another try
-    mine.stop();
-    if (pagesWorker === mine) pagesWorker = null;
+    dropPagesWorker(mine);
     if (run !== pagesRun) return;
     stopPages();
     el.classList.remove("pages");
@@ -104,6 +104,28 @@ async function showPages(el, tab) {
 
 for (const view of ["blocks", "pages"]) $(`view-${view}`).addEventListener("click", () => { state.view = view; showSingle(); });
 
+// ---- HWP file (rhwp) -----------------------------------------------------------
+function askHwp(el, tab) {
+  el.innerHTML = (tab.failed ? `<p class="error">HWP 파일을 만들지 못했습니다: ${esc(tab.failed)}</p>` : "")
+    + `<p class="muted">HWPX와 같은 내용의 HWP 파일을 만듭니다. 처음 한 번은 약 12MB를 내려받습니다.</p>`
+    + `<button id="makehwp" class="btn primary" type="button"${tab.making ? " disabled" : ""}>${tab.making ? "만드는 중…" : "HWP 파일 만들기"}</button>`;
+  $("makehwp").addEventListener("click", () => makeHwp(tab));
+}
+
+async function makeHwp(tab) {
+  const doc = state.doc, mine = pagesWorker ??= connect("./pages-worker.js");
+  const refresh = () => { if (state.doc === doc && state.active === "hwp" && state.mode === "single") showSingle(); };
+  tab.making = true;
+  refresh();
+  try {
+    const { bytes, warnings } = await mine.call("hwp", { bytes: tabByKey(tab.from).bytes }).catch((e) => { dropPagesWorker(mine); throw e; });
+    Object.assign(tab, await call("hwp", { doc: doc.id, bytes, warnings }), { pending: false });
+    if (state.doc === doc) buildCompareSelects();
+  } catch (e) { tab.failed = e.message; }
+  tab.making = false;
+  refresh();
+}
+
 // ---- open --------------------------------------------------------------------
 async function openFile(name, buffer) {
   if (!/\.(hwp|hwpx|docx)$/i.test(name)) { toast("hwp, hwpx, docx 파일만 열 수 있습니다"); return; }
@@ -114,7 +136,7 @@ async function openFile(name, buffer) {
     state.doc = doc; state.active = "original"; state.diff = null;
     $("empty").hidden = true; $("doc").hidden = false;
     $("docname").textContent = doc.name;
-    $("docmeta").textContent = `${doc.type.toUpperCase()} · ${doc.tabs.length - 1}가지 형식으로 변환 · ${doc.totalMs}ms`;
+    $("docmeta").textContent = `${doc.type.toUpperCase()} · ${doc.tabs.filter((t) => !t.original && !t.pending).length}가지 형식으로 변환 · ${doc.totalMs}ms`;
     buildTabs(); buildCompareSelects();
     setMode(state.mode);
   } catch (e) {
@@ -161,7 +183,7 @@ function showSingle() {
   for (const b of $("tabs").children) b.classList.toggle("on", b.dataset.key === state.active);
   const bits = [];
   if (tab.original) bits.push("원본 파일을 읽은 결과");
-  else if (tab.key !== "md") bits.push("변환한 파일을 다시 읽은 결과");
+  else if (tab.key !== "md" && !tab.pending) bits.push("변환한 파일을 다시 읽은 결과");
   if (tab.note) bits.push(tab.note);
   if (tab.ms) bits.push(`${tab.ms}ms`);
   if (tab.ext === "docx") bits.push("쪽 모양은 Word에서 확인하세요");
@@ -178,7 +200,7 @@ function showSingle() {
   w.hidden = !(tab.warnings && tab.warnings.length);
   w.innerHTML = (tab.warnings || []).slice(0, 8).map((x) => `<li>${esc(x)}</li>`).join("");
   $("pane").classList.toggle("pages", pages);
-  pages ? showPages($("pane"), tab) : renderInto($("pane"), tab);
+  tab.pending ? askHwp($("pane"), tab) : pages ? showPages($("pane"), tab) : renderInto($("pane"), tab);
 }
 
 $("download").addEventListener("click", () => {
@@ -195,11 +217,13 @@ $("download").addEventListener("click", () => {
 const comparable = () => state.doc.tabs.filter((t) => t.blocks && !t.error);
 
 function buildCompareSelects() {
+  const kept = state.mode === "compare" ? [$("left").value, $("right").value] : []; // an HWP file may arrive during a comparison
   const opts = comparable().map((t) => `<option value="${t.key}">${esc(t.label)}</option>`).join("");
   $("left").innerHTML = opts; $("right").innerHTML = opts;
   const c = comparable();
-  $("left").value = c[0]?.key ?? "";
-  $("right").value = c[1]?.key ?? c[0]?.key ?? "";
+  const pick = (k, i) => (c.find((t) => t.key === k) ?? c[i] ?? c[0])?.key ?? "";
+  $("left").value = pick(kept[0], 0);
+  $("right").value = pick(kept[1], 1);
 }
 
 async function showCompare() {

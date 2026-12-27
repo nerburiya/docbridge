@@ -27,10 +27,10 @@ SHOTS=1 npm test  # test-output/ 에 화면 캡처 저장
 ## 구조
 
 - `src/app.js`: 화면. 파일 열기, 드래그 앤 드롭, 샘플 메뉴, 탭, 나란히 비교(동기 스크롤, 다음 차이), 내려받기.
-- `src/worker.js`: 모든 문서 처리. 메시지는 `{id, cmd:"open", name, bytes}`, `{id, cmd:"diff", a, b}`.
+- `src/worker.js`: 모든 문서 처리. 메시지는 `{id, cmd:"open", name, bytes}`, `{id, cmd:"diff", a, b}`, `{id, cmd:"hwp", doc, bytes, warnings}`(`pages-worker.js`가 만든 HWP를 다시 읽어 HWP 탭을 완성).
   - `open`: 원본을 `parse()`하고, 형식별로 변환한 뒤, **만든 파일을 다시 `parse()`해서** 그 블록으로 탭을 만든다. 미리보기가 실제 내보낼 파일 내용과 같도록 하려는 것이다. 이 원칙은 지킨다. 탭의 블록은 `layoutTables: "keep"`으로 읽는다. 기본값은 HWP/HWPX의 테두리 없는 틀 표만 문단으로 풀면서 같은 행의 칸들을 한 줄로 합쳐, DOCX와 비교할 때 가짜 차이가 생긴다. Markdown과 제목 찾기는 기본값으로 읽은 결과(`src`)를 쓴다.
   - `diff`: `lines()`로 양쪽 블록을 글 줄 목록으로 펼친 뒤(표는 칸마다, 목록 부호는 떼고, 각 줄은 자기 최상위 블록 번호를 기억) kordoc `diffBlocks`로 비교하고, 줄 쌍을 블록 위치(index) 쌍으로 돌려준다. 목록과 중첩 표를 읽는 모양이 형식마다 달라서, 블록 단위로 비교하면 같은 내용도 어긋난다. 각주는 kordoc이 HWPX에서만 본문에 "1)"을 넣으므로 부호를 떼고 각주 글을 한 줄로 비교한다. 그래서 비교는 글 내용 기준이고 서식 차이는 세지 않는다.
-- `src/pages-worker.js`: "쪽 모양" 보기. rhwp(`@rhwp/core` 0.9.3, 버전 고정)로 HWP/HWPX 쪽을 SVG로 그린다. `worker.js`와 따로 두고, 사용자가 단추를 처음 누를 때만 시작한다(WASM이 gzip 약 12MB). 메시지는 `{id, cmd:"open", bytes}` → 쪽 크기 목록, `{id, cmd:"page", i}` → SVG. 화면(`showPages()`)은 보이는 쪽과 그다음 쪽만 그리고, 문서 속 코드가 실행되지 않게 SVG를 `<img>`로만 넣는다. 오류가 나면 작업 스레드를 버리고 다음에 새로 시작한다.
+- `src/pages-worker.js`: "쪽 모양" 보기와 HWP 저장. rhwp(`@rhwp/core` 0.9.3, 버전 고정)로 HWP/HWPX 쪽을 SVG로 그린다. `worker.js`와 따로 두고, 사용자가 단추를 처음 누를 때만 시작한다(WASM이 gzip 약 12MB). 메시지는 `{id, cmd:"open", bytes}` → 쪽 크기 목록, `{id, cmd:"page", i}` → SVG, `{id, cmd:"hwp", bytes}` → HWP 파일과 손실 경고. HWP 탭은 `pending`으로 두고 사용자가 "HWP 파일 만들기"를 누를 때 만든다(원본이 HWP면 탭이 없다). 화면(`showPages()`)은 보이는 쪽과 그다음 쪽만 그리고, 문서 속 코드가 실행되지 않게 SVG를 `<img>`로만 넣는다. 오류가 나면 작업 스레드를 버리고 다음에 새로 시작한다.
 - `src/convert/hwpx-to-docx.js`: HWP/HWPX → DOCX 서식 보존 변환. HWPX의 header.xml과 section*.xml을 직접 읽는다(HWP는 kordoc `convertToHwpx`로 먼저 HWPX로 바꾼다). 범위는 "알려진 한계" 3.
 - `src/convert/docx-shape.js`: 글상자·도형·묶음을 DrawingML(`wps`, `wpg`)로 쓴다. `docx` 라이브러리는 단순한 사각형만 쓸 수 있어 XML을 직접 만들고, 그림 등록과 문단만 라이브러리에 맡긴다.
 - `src/convert/docx-writer.js`: kordoc IRBlock[] → DOCX. 서식 보존 변환이 실패하거나 HWP 3.x처럼 서식 있는 HWPX를 얻지 못할 때 쓰는 예비 경로다. 제목, 문단 서식(굵게·기울임·밑줄·취소선), 목록, 병합 셀과 셀 안의 표, 그림을 옮긴다. 쪽 설정은 한글 기본값에 가까운 A4다.
@@ -42,7 +42,7 @@ SHOTS=1 npm test  # test-output/ 에 화면 캡처 저장
 
 kordoc(4.25.97, 버전 고정)은 Node 전용으로 배포된다. `build.mjs`가 Node 내장 모듈을 다음처럼 바꾼다.
 
-- `zlib` → `shims/zlib.js`: fflate로 동기 압축·해제. kordoc이 HWP 스트림 끝 손상을 검사할 때 쓰는 `inflateRawSync(data, { info: true })`는 소비한 입력 바이트 수(`engine.bytesWritten`)가 필요해서 이 경우만 pako로 처리한다. 이걸 빼면 HWP 5 DocInfo를 못 읽는다.
+- `zlib` → `shims/zlib.js`: fflate로 동기 압축·해제. kordoc이 HWP 스트림 끝 손상을 검사할 때 쓰는 `inflateRawSync(data, { info: true })`는 소비한 입력 바이트 수(`engine.bytesWritten`)가 필요해서 이 경우만 pako로 처리한다. 이걸 빼면 HWP 5 DocInfo를 못 읽는다. `finishFlush: Z_SYNC_FLUSH`(잘린 데이터를 되는 만큼 풀기)도 지원해야 한다. kordoc이 HWP 그림의 앞 1KB만 풀어 종류를 알아내므로, 빼면 압축해서 1KB가 넘는 그림이 "알 수 없는 이미지 형식"이 된다.
 - `module` → `shims/module.js`: kordoc이 `createRequire(import.meta.url)("cfb")`를 쓰므로 cfb를 돌려주는 가짜 require.
 - `buffer`, `path`, `util`, `events`, `stream`, `process` → npm 브라우저 대체 패키지.
 - 그 밖의 Node 전용 모듈(`fs`, `child_process`, `net` 등) → `shims/stub.cjs`: 불러오기는 되지만 호출하면 오류. esbuild가 이름 있는 import를 연결할 수 있게 `ownKeys`로 이름 목록을 노출한다.
@@ -51,13 +51,15 @@ kordoc(4.25.97, 버전 고정)은 Node 전용으로 배포된다. `build.mjs`가
 **kordoc을 올릴 때 확인할 것**: 새 버전이 다른 CommonJS 패키지를 `createRequire`로 부르는지(`grep -n "createRequire(" node_modules/kordoc/dist/*.js`), 새 zlib 함수를 쓰는지 본 뒤 `npm test`로 확인한다.
 
 브라우저에서 확인된 kordoc 기능: `parse`(HWP 5, HWPX, DOCX), `convertToHwpx`, `markdownToHwpx`, `diffBlocks`/`compare`, `renderHtml`.
-브라우저에서 안 되는 것: `validateHwpx`(jszip nodestream 사용. 시험 스크립트에서 Node로만 쓴다), `hwpxToHwp`(rhwp WASM 필요), PDF·OCR·개인정보 마스킹(pdfium, ONNX 필요).
+브라우저에서 안 되는 것: `validateHwpx`(jszip nodestream 사용. 시험 스크립트에서 Node로만 쓴다), `hwpxToHwp`(rhwp WASM 필요. 대신 `src/pages-worker.js`가 rhwp를 직접 부른다), PDF·OCR·개인정보 마스킹(pdfium, ONNX 필요).
 
 ## 알려진 한계
 
 1. **DOCX 부분 서식**: kordoc DOCX 읽기는 문단 안에 굵은 글자가 하나라도 있으면 문단 전체에 `style.bold`를 붙인다(`collectInline`). 작업 스레드가 DOCX를 읽을 때마다(원본과 다시 읽은 DOCX 탭) `applyDocxRuns()`로 런 서식을 다시 붙인다. 서식이 문단 전체에 같으면 `style`, 섞여 있으면 `spans`에 넣어 kordoc HWPX 읽기와 모양을 맞춘다(그래야 비교가 맞는다). 블록은 글자로 짝지으므로 kordoc 글과 런 글이 정확히 같을 때만 바꾼다. 표 칸 안의 글은 아직 손대지 않는다.
 2. **DOCX → HWPX 서식 보존의 범위**: `src/convert/docx-to-hwpx.js`가 DOCX XML(document, styles, numbering, theme)을 직접 읽어 HWPX 본문을 쓴다. 런 서식(굵게·기울임·밑줄·취소선·위아래 첨자·크기·글꼴·색·장평·자간), 문단 정렬·들여쓰기·간격·줄 간격, 줄 나눔 단위(`w:wordWrap`), 쪽 나눔(구역이 시작될 때 포함), 제목 수준, 표 열 너비·행 높이·병합·세로 정렬·중첩 표·음영·테두리·표 정렬, 구역별 쪽 크기·방향·여백·머리말·쪽 번호 시작값과 모양, 그림, 머리말·꼬리말(양쪽/홀수/짝수, 쪽 번호), 각주·미주, 문단 테두리·배경, 글상자, 탭 위치와 채움 모양을 옮긴다. 차트와 글 없는 도형은 아직 옮기지 않고 경고만 띄운다. 목록 번호는 "1. ", "• " 같은 글자로 들어간다. Word 줄 간격 1배는 글꼴마다 높이가 달라 Word에서 잰 표(`KOREAN`, `LATIN`)로 환산한다. 패키지 뼈대(header.xml 기본 글꼴·테두리, secPr)는 `markdownToHwpx`로 만든 것을 쓰고, 실패하면 작업 스레드가 Markdown 경유로 대신 만든다. 알아 둘 점(한글에서 연 결과로 확인):
    - 그림은 `w:drawing`과 옛 `w:pict`/`w:object`(VML)를 읽어 BinData와 `hp:pic`으로 쓴다. 글 사이 그림, 자르기(`imgClip`), 떠 있는 그림(배치·기준·정렬)을 옮긴다. 회전은 빼고 경고한다. 묶은 그림은 크기만 맞춰 나란히 놓는다. 묶음·VML·회전·글 앞/뒤 배치는 샘플이 없어 시험하지 않았다.
+   - `hp:imgClip`과 `hp:imgDim`은 그림 자체의 픽셀 × 75 단위다. HWPX에서는 다른 단위도 맞게 보이지만 HWP로 저장하면 그림이 잘린다.
+   - 테두리 굵기는 "2.0 mm"처럼 소수점까지 쓴다. "2 mm"로 쓰면 한글이 가장 얇은 선으로 읽는다(이중선이 한 줄로 보인다).
    - 한글은 떠 있는 그림의 세로 위치를 그림이 달린 줄부터, Word는 문단 맨 위부터 잰다. 그래서 문단 기준 그림은 문단 맨 앞 런으로 옮긴다.
    - 한글 본문은 위 여백 + 머리말 여백에서 시작한다. HWPX `top`은 Word `header`, HWPX `header`는 Word `top - header`다(아래쪽도 같다).
    - 표 행 높이가 안에 든 그림보다 작게 적혀 있으면 한글이 표를 다음 쪽으로 넘긴다. 그래서 그림 높이를 행 높이에 넣는다.
@@ -114,21 +116,21 @@ kordoc(4.25.97, 버전 고정)은 Node 전용으로 배포된다. `build.mjs`가
    - rhwp 쪽 수는 줄 배치가 저장된 문서 14개에서 한글과 모두 같았다. 우리가 만든 HWPX에는 줄 배치가 없어 한글보다 0~3쪽 많다(문서 6개). 문서 글꼴이 PC에 없으면 다른 글꼴로 보인다. 빈 누름틀의 안내문을 빨갛게 그린다(한글은 인쇄하지 않는다).
    - DOCX는 쪽 모양이 없다. docx-preview(0.4.1)는 스스로 쪽을 나누지 않고(13쪽 문서가 1쪽) 글상자를 본문에 겹쳐 그려서 쓰지 않기로 했다(2026-12-27).
    - 라이선스 고지는 빌드가 `dist/licenses/rhwp/`에 복사한다. 빼지 말 것.
-6. **번들 크기**: `dist/worker.js`가 약 6.8MB(gzip 약 2MB)다. 대부분 kordoc 본체다.
-7. `detectFormat()`은 DOCX를 `hwpx`로 표시한다. 형식은 `parse()` 결과의 `fileType`을 쓴다.
+6. **HWP 저장**(rhwp `exportHwpWithReport()`, 2026-12-27): HWPX를 HWP 5로 바꾼다. 문서 23개(우리가 만든 HWPX 15개, 샘플 HWPX 8개)와 브라우저에서 만든 샘플 16개를 한글에서 PDF로 뽑아 HWPX와 비교했고, 쪽 수·글·위치가 모두 같았다(화소 비교는 문서마다 약 20쪽). 처음에 보인 차이(잘린 그림, 이중선)는 우리 HWPX가 틀린 것이었다. 암호 문서와 옛 한글 버전에서 여는 것은 시험하지 않았다.
+7. **번들 크기**: `dist/worker.js`가 약 6.8MB(gzip 약 2MB)다. 대부분 kordoc 본체다.
+8. `detectFormat()`은 DOCX를 `hwpx`로 표시한다. 형식은 `parse()` 결과의 `fileType`을 쓴다.
 
 ## 다음 단계 (우선순위 순)
 
 1. **HWP/HWPX → DOCX 남은 것**: 글과 같은 줄에 있는 표(지금은 문단을 따로 만든다), 다단, 수식.
 2. **DOCX → HWPX 남은 서식**: 묶은 도형의 배치, 차트, 다단. 한계 2 참고.
-3. **HWP 바이너리 저장**: rhwp가 이미 들어 있다(`src/pages-worker.js`). `exportHwp()`나 kordoc `hwpxToHwp`를 시험해 붙인다.
-4. **비교 강화**: `BlockDiff.cellDiffs`로 표 안의 바뀐 칸을 표시하고, "쪽 모양"의 쪽 이미지를 겹쳐 차이를 보여 준다.
-5. **PDF 내보내기**.
-6. **번들 줄이기**: kordoc에서 쓰는 모듈만 불러오거나, 기능별로 작업 스레드를 나눈다.
+3. **비교 강화**: `BlockDiff.cellDiffs`로 표 안의 바뀐 칸을 표시하고, "쪽 모양"의 쪽 이미지를 겹쳐 차이를 보여 준다.
+4. **PDF 내보내기**.
+5. **번들 줄이기**: kordoc에서 쓰는 모듈만 불러오거나, 기능별로 작업 스레드를 나눈다.
 
 ## 다음 작업 메모 (2026-12-27 기준)
 
-**지금 상태**: DOCX ↔ HWPX 서식 보존 변환이 양방향으로 동작한다. 마지막 작업은 DOCX → HWPX 쪽 시작 위치(빈 머리말 자리, 쪽 맨 위 간격)다. 이어서 할 일은 다음 단계 1이다.
+**지금 상태**: DOCX ↔ HWPX 서식 보존 변환이 양방향으로 동작한다. 마지막 작업은 HWP 저장이다. 다단과 수식은 사용자가 나중에 해도 된다고 했다(2026-12-27).
 
 1. **HWP/HWPX → DOCX 쪽 수**(2026-12-24, 공공 문서 10개와 licbyl). 한글 → Word: 보도자료 12 → 13, 업무계획 21 → 22, 전기안전 규제분석 18 → 19, 권고(recommend) 22 → 22, 규제분석(reg) 17 → 17, 화학제품 표시기준 103 → 103(가운데 부분의 쪽 번호는 한글보다 1 작은 곳이 있다), 위임규칙 103 → 106, 시행령 규제분석 74 → 76, licbyl 6 → 6. 자산관리규정(rules) 60 → 60, 정책연구(policy) 1 → 1.
    - 남은 차이: Word에서 둥근 따옴표가 전각으로 그려지고, 빈칸이 좁아 목록 시작 위치가 조금 다르다. 쪽 첫 줄이 한글보다 약 9pt 위에 온다. 업무계획은 한 쪽이 한 줄 넘쳐 1쪽이 늘었다.

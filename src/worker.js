@@ -1,5 +1,6 @@
 // All document work runs here, off the UI thread.
 // Messages in:  { id, cmd: "open", name, bytes } | { id, cmd: "diff", a, b }
+//             | { id, cmd: "hwp", doc, bytes, warnings }: finish the HWP tab with the file pages-worker.js made
 // Messages out: { id, ok: true, result } | { id, ok: false, error }
 
 import { parse, convertToHwpx, markdownToHwpx, diffBlocks, VERSION } from "kordoc";
@@ -14,7 +15,7 @@ const MIME = {
   md: "text/markdown;charset=utf-8",
 };
 
-let current = null; // { tabs: Map<key, tab> }
+let current = null; // { id, tabs: Map<key, tab> }
 
 const ab = (u8) => u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
 const now = () => performance.now();
@@ -60,7 +61,7 @@ function hasNestedTable(blocks) {
   return blocks.some((b) => b.table?.cells?.some((row) => row.some((c) => c.blocks?.some((x) => x.type === "table" || hasNestedTable([x])))));
 }
 
-async function open(name, bytes) {
+async function open(id, name, bytes) {
   const t0 = now();
   const src = await parse(ab(bytes));
   if (!src.success) throw new Error(`${name}: 읽을 수 없습니다 (${src.error})`);
@@ -116,11 +117,24 @@ async function open(name, bytes) {
     }));
   }
 
+  // Made when the user asks: it needs the 12 MB of pages-worker.js
+  const from = tabs.find((t) => t.ext === "hwpx" && t.bytes);
+  if (type !== "hwp" && from) tabs.push({ key: "hwp", label: "HWP", ext: "hwp", from: from.key, pending: true });
+
   const mdBytes = new TextEncoder().encode(src.markdown);
   tabs.push({ key: "md", label: "Markdown", ext: "md", mime: MIME.md, bytes: mdBytes, text: src.markdown, ms: 0 });
 
-  current = { name, base, type, tabs: new Map(tabs.map((t) => [t.key, t])) };
-  return { name, base, type, version: VERSION, totalMs: Math.round(now() - t0), tabs };
+  current = { id, tabs: new Map(tabs.map((t) => [t.key, t])) };
+  return { id, name, base, type, version: VERSION, totalMs: Math.round(now() - t0), tabs };
+}
+
+async function addHwp({ doc, bytes, warnings }) {
+  if (current?.id !== doc) throw new Error("다른 문서를 열었습니다");
+  const { from } = current.tabs.get("hwp"), src = current.tabs.get(from);
+  const tab = await makeTab("hwp", "HWP", "hwp", async () => ({ bytes: new Uint8Array(bytes), note: "HWPX를 HWP로 저장(rhwp)", warnings: [...(src.original ? [] : src.warnings), ...warnings] }));
+  if (tab.error) throw new Error(tab.error);
+  if (current?.id === doc) current.tabs.set("hwp", tab);
+  return tab;
 }
 
 // Compare text, line by line. Formats store the same content differently: lists
@@ -174,8 +188,9 @@ self.onmessage = async (ev) => {
   const { id, cmd } = ev.data;
   try {
     let result;
-    if (cmd === "open") result = await open(ev.data.name, new Uint8Array(ev.data.bytes));
+    if (cmd === "open") result = await open(id, ev.data.name, new Uint8Array(ev.data.bytes));
     else if (cmd === "diff") result = diff(ev.data.a, ev.data.b);
+    else if (cmd === "hwp") result = await addHwp(ev.data);
     else throw new Error("unknown command " + cmd);
     self.postMessage({ id, ok: true, result });
   } catch (e) {

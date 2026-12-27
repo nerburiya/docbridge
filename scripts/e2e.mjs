@@ -74,6 +74,11 @@ for (const sample of samples) {
   check(tabs.length >= 3, `${tabs.length} tabs: ${tabs.map((t) => t.label).join(", ")}`);
   for (const t of tabs) {
     await page.click(`#tabs .tab[data-key="${t.key}"]`);
+    if (t.key === "hwp") {
+      check(await page.$eval("#download", (b) => b.disabled), "HWP file is made only when asked for");
+      await page.click("#makehwp");
+      await page.waitForFunction(() => !document.querySelector("#makehwp") || document.querySelector("#pane .error"), { timeout: 60000 });
+    }
     const info = await page.$eval("#pane", (p) => ({ text: p.innerText.trim().length, error: !!p.querySelector(".error"), tables: p.querySelectorAll("table").length }));
     check(!t.err && !info.error && info.text > 0, `tab ${t.label}: ${info.text} chars, ${info.tables} tables`);
     if (sample === "images.docx" && t.key !== "md") {
@@ -82,7 +87,7 @@ for (const sample of samples) {
     }
     if (shots) await page.screenshot({ path: path.join(out, `${sample}-${t.key}.png`), fullPage: true });
     // page view: right number of pages, the first one really drawn, only near ones drawn
-    const hwp = t.key === "hwpx" || (t.key === "original" && !sample.endsWith(".docx"));
+    const hwp = /^hwpx?$/.test(t.key) || (t.key === "original" && !sample.endsWith(".docx"));
     check(await page.$eval("#views", (v) => !v.hidden) === hwp, `tab ${t.label}: page view ${hwp ? "offered" : "not offered"}`);
     if (hwp) {
       if (!pageView) {
@@ -137,6 +142,19 @@ for (const sample of samples) {
   }
   if (shots) await page.screenshot({ path: path.join(out, `${sample}-compare.png`) });
 
+  // The HWP file says the same as the HWPX file it was made from
+  check(tabs.some((t) => t.key === "hwp") !== sample.endsWith(".hwp"), "HWP tab for everything but HWP files");
+  if (!sample.endsWith(".hwp")) {
+    await page.$eval("#stats", (s) => { s.innerHTML = ""; });
+    await page.select("#left", sample.endsWith(".docx") ? "hwpx" : "original");
+    await page.waitForFunction(() => document.querySelectorAll("#stats .chip").length === 4, { timeout: 30000 });
+    await page.$eval("#stats", (s) => { s.innerHTML = ""; });
+    await page.select("#right", "hwp");
+    await page.waitForFunction(() => document.querySelectorAll("#stats .chip").length === 4, { timeout: 30000 });
+    const same = await page.$eval("#stats", (s) => s.innerText.replace(/\s+/g, " "));
+    check(/달라짐 0 왼쪽만 0 오른쪽만 0/.test(same), `compare HWPX ↔ HWP: ${same}`);
+  }
+
   // Validate the downloaded files outside the browser
   for (const f of await readdir(dl)) {
     const bytes = await readFile(path.join(dl, f));
@@ -144,6 +162,10 @@ for (const sample of samples) {
     if (f.endsWith(".hwpx")) {
       const v = await validateHwpx(bytes);
       check(v.ok, `download ${f}: validateHwpx ${v.ok ? "ok" : JSON.stringify(v.issues).slice(0, 200)}`);
+    }
+    if (f.endsWith(".hwp")) {
+      const r = await parse(buf);
+      check(r.success && r.fileType === "hwp" && r.blocks.length > 0, `download ${f}: reparses as ${r.fileType}, ${r.blocks?.length} blocks`);
     }
     if (f.endsWith(".docx") || f.endsWith(".hwpx")) {
       const r = await parse(buf);
@@ -310,6 +332,8 @@ for (const sample of samples) {
           const foot = (xml.match(/<hp:footNote /g) || []).length, end = (xml.match(/<hp:endNote /g) || []).length;
           check(header && number && foot === 2 && end === 1, `download ${f}: header (${header}), page number (${number}), ${foot} footnotes, ${end} endnote`);
         }
+        const odd = strFromU8(z["Contents/header.xml"]).match(/Border type="\w+" width="\d+ mm"/g); // Hangul reads "2 mm" as the thinnest line, it wants "2.0 mm"
+        check(!odd, `download ${f}: border widths Hangul can read${odd ? ": " + odd[0] : ""}`);
         if (sample === "tables.docx") {
           // borders and background Hangul will draw for the cell with this text
           const fills = new Map([...strFromU8(z["Contents/header.xml"]).matchAll(/<hh:borderFill id="(\d+)"[\s\S]*?<\/hh:borderFill>/g)].map((m) => [m[1], m[0]]));
@@ -356,6 +380,9 @@ for (const sample of samples) {
           const cropped = pics.some((p) => { const [, l, w] = /<hp:imgClip left="(\d+)" right="(\d+)"/.exec(p); return +l > 0 && Math.abs(+w - 2 * l) <= 1; });
           const floating = pics.some((p) => /textWrap="SQUARE"/.test(p) && /treatAsChar="0"/.test(p) && /horzAlign="RIGHT"/.test(p));
           const inCell = /<hp:tc (?:(?!<\/hp:tc>)[\s\S])*<hp:pic /.test(xml);
+          // in the picture's own pixels, 75 to one: HWP files made from this need it
+          const units = pics.every((p) => { const [, w, h] = /<hp:imgDim dimwidth="(\d+)" dimheight="(\d+)"/.exec(p); return w % 75 === 0 && h % 75 === 0; });
+          check(units, `download ${f}: picture clips count in pixels`);
           check(pics.length === 5 && stored && sized && cropped && floating && inCell, `download ${f}: ${pics.length} pictures, stored (${stored}), size (${sized}), crop (${cropped}), floating (${floating}), in cell (${inCell})`);
         }
       }

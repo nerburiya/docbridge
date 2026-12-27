@@ -1,7 +1,8 @@
-// Draws HWP/HWPX pages with rhwp (Rust + WASM). Started only when the user asks
-// for the page view, because the WASM is about 12 MB to download.
+// Draws HWP/HWPX pages and writes HWP files with rhwp (Rust + WASM). Started only when
+// the user asks for one of the two, because the WASM is about 12 MB to download.
 //   {id, cmd:"open", bytes} -> [{width, height}, …] in px, one per page
 //   {id, cmd:"page", i}     -> SVG text of page i of the open document
+//   {id, cmd:"hwp", bytes}  -> {bytes, warnings}: the HWPX file as HWP 5; the open document stays
 import init, { HwpDocument } from "@rhwp/core";
 
 // rhwp asks for text widths while it lays out lines
@@ -16,6 +17,8 @@ const ready = init({ module_or_path: new URL("./rhwp_bg.wasm", import.meta.url) 
 ready.catch(() => {}); // reported by the open that waits for it
 let doc = null;
 
+const LOSS = { binaryContentEmptied: "첨부 내용이 비었습니다", controlOmitted: "개체가 빠졌습니다", metadataReduced: "속성이 줄었습니다" };
+
 const commands = {
   async open({ bytes }) {
     await ready;
@@ -28,6 +31,16 @@ const commands = {
     });
   },
   page: ({ i }) => doc.renderPageSvg(i),
+  async hwp({ bytes }) {
+    await ready;
+    const d = new HwpDocument(new Uint8Array(bytes));
+    try {
+      const out = d.exportHwpWithReport();
+      const losses = JSON.parse(out.contentLoss()).losses ?? [];
+      const warnings = [...new Set(losses.map((l) => `HWP로 저장하면서 ${LOSS[l.code] ?? l.code}${l.subject ? ` (${l.subject})` : ""}`))];
+      return { bytes: out.takeBytes(), warnings };
+    } finally { d.free(); }
+  },
 };
 
 self.onmessage = async ({ data }) => {

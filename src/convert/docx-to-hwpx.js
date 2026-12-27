@@ -956,7 +956,7 @@ class Header {
       // Word gives the thickness of one line in 1/8 pt, Hangul that of the whole border in fixed steps
       const mm = (b.sz / 8) * (25.4 / 72) * (/DOUBLE|THICK/.test(type) ? 3 : 1);
       const width = WIDTHS.reduce((a, w) => (Math.abs(w - mm) < Math.abs(a - mm) ? w : a));
-      return `<hh:${side}Border type="${type}" width="${width} mm" color="${b.color}"/>`;
+      return `<hh:${side}Border type="${type}" width="${width < 1 ? width : width.toFixed(1)} mm" color="${b.color}"/>`;
     };
     const body = ["left", "right", "top", "bottom"].map(line).join("")
       + (face ? `<hc:fillBrush xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core"><hc:winBrush faceColor="${face}" hatchColor="#999999" alpha="0"/></hc:fillBrush>` : "");
@@ -988,18 +988,31 @@ class Header {
   }
 }
 
+// Width and height of a picture in pixels, from the start of the file
+function pixels(d) {
+  const at = (i, n, little) => { let v = 0; for (let k = 0; k < n; k++) v = v * 256 + (d[little ? i + n - 1 - k : i + k] || 0); return v; };
+  if (at(0, 4) === 0x89504e47) return [at(16, 4), at(20, 4)]; // PNG
+  if (at(0, 3) === 0x474946) return [at(6, 2, true), at(8, 2, true)]; // GIF
+  if (at(0, 2) === 0x424d) return [at(18, 4, true), at(22, 4, true)]; // BMP
+  if (at(0, 2) === 0xffd8) for (let i = 2; i < d.length && d[i] === 0xff; i += 2 + at(i + 2, 2)) // JPEG: up to the frame header
+    if (d[i + 1] >= 0xc0 && d[i + 1] <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(d[i + 1])) return [at(i + 7, 2), at(i + 5, 2)];
+  return null;
+}
+
 // Pictures used by the body: one BinData part per media file
 class Pictures {
-  constructor() { this.maxH = 0; this.items = new Map(); this.seq = 0; }
+  constructor(read) { this.read = read; this.maxH = 0; this.items = new Map(); this.seq = 0; }
   write(img, maxW, head) {
-    if (!img.blocks && !this.items.has(img.file)) this.items.set(img.file, { id: `image${this.items.size + 1}`, ext: img.file.split(".").pop().toLowerCase() });
+    if (!img.blocks && !this.items.has(img.file)) this.items.set(img.file, { id: `image${this.items.size + 1}`, ext: img.file.split(".").pop().toLowerCase(), px: pixels(this.read(img.file) || []) });
     const id = this.items.get(img.file)?.id;
     const a = img.anchor;
     // Floating pictures may sit in the margins; inline ones must fit the column or cell
     const fit = a ? 1 : Math.min(1, maxW / img.w, this.maxH / img.h);
     const w = Math.max(1, Math.round(img.w * fit)), h = Math.max(1, Math.round(img.blocks ? img.h : img.h * fit)); // a narrower box needs its height
     const [l, t, r, b] = img.crop || [0, 0, 0, 0];
-    const fw = Math.round(w / (1 - l - r)), fh = Math.round(h / (1 - t - b)); // size of the uncropped picture
+    // The clip counts in the picture's own size, 75 to a pixel: HWPX files get away with other units, HWP files do not
+    const px = this.items.get(img.file)?.px;
+    const [fw, fh] = px?.[0] && px[1] ? px.map((v) => v * 75) : [Math.round(w / (1 - l - r)), Math.round(h / (1 - t - b))];
     const n = 2000000 + ++this.seq;
     const u32 = (v) => v >>> 0; // Hangul stores negative offsets as unsigned
     const I = 'e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"';
@@ -1186,7 +1199,7 @@ export async function docxToHwpx(bytes) {
   const head = new Header(strFromU8(z["Contents/header.xml"]));
   const sec = strFromU8(z["Contents/section0.xml"]);
 
-  head.pics = new Pictures();
+  head.pics = new Pictures(doc.file);
   const skeleton = /<hp:secPr[\s\S]*?<\/hp:secPr>(?:<hp:ctrl>[\s\S]*?<\/hp:ctrl>)?/.exec(sec)[0]
     .replace(/ tabStop="\d+"/, ` tabStop="${doc.tabStep * HU * 2}" tabStopVal="${doc.tabStep * HU}" tabStopUnit="HWPUNIT"`);
   const carried = new Set(); // headers and footers Hangul would go on using
