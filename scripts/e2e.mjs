@@ -136,6 +136,22 @@ for (const sample of samples) {
         const notes = part(/word\/footnotes\.xml$/).includes("둘째 각주입니다.") && part(/word\/endnotes\.xml$/).includes("미주입니다.");
         const refs = (part(/word\/document\.xml$/).match(/<w:(footnote|endnote)Reference /g) || []).length;
         check(header && number && notes && refs === 3, `download ${f}: header (${header}), page number (${number}), notes (${notes}), ${refs} note marks`);
+      } else if (sample === "sections.hwpx" && f.endsWith(".docx")) {
+        // header, page number format, new number and orientation on the first page of each Word section
+        // (pages 1, 2-3, 4-5, 6, 7); what Hangul prints on each is in samples/NOTICE.md
+        const z = unzipSync(bytes), xml = strFromU8(z["word/document.xml"]), rels = strFromU8(z["word/_rels/document.xml.rels"]);
+        const story = (sect, kind, type) => {
+          const id = new RegExp(`<w:${kind}Reference [^>]*>`, "g"), ref = (sect.match(id) || []).find((r) => r.includes(`w:type="${type}"`));
+          const rel = ref && (rels.match(/<Relationship [^>]*>/g) || []).find((r) => r.includes(`Id="${/r:id="([^"]+)"/.exec(ref)[1]}"`));
+          return rel ? strFromU8(z["word/" + /Target="([^"]+)"/.exec(rel)[1]]) : "";
+        };
+        const got = (xml.match(/<w:sectPr[\s\S]*?<\/w:sectPr>/g) || []).map((s) => {
+          const type = /<w:titlePg\/>/.test(s) ? "first" : "default";
+          return [/본문 머리말|앞부분 머리말/.exec(story(s, "header", type))?.[0] || "-", /\bPAGE\b/.test(story(s, "footer", type)) ? /<w:pgNumType[^>]*w:fmt="(\w+)"/.exec(s)[1] : "-", /w:start="(\d+)"/.exec(s)?.[1] || "", +/w:w="(\d+)"/.exec(s)[1] > +/w:h="(\d+)"/.exec(s)[1] ? "가로" : "세로"].join(" ");
+        });
+        const want = ["- -  세로", "앞부분 머리말 -  세로", "본문 머리말 decimal 1 세로", "본문 머리말 decimal  가로", "본문 머리말 decimal  세로"];
+        const third = /\bPAGE\b/.test(story(xml.match(/<w:sectPr[\s\S]*?<\/w:sectPr>/g)[1], "footer", "default")); // hidden on page 2 only
+        check(JSON.stringify(got) === JSON.stringify(want) && third, `download ${f}: sections ${got.join(" / ")}, number back on page 3 (${third})`);
       } else if (!sample.endsWith(".docx") && f.endsWith(".docx")) {
         const xml = strFromU8(unzipSync(bytes)["word/document.xml"]);
         const aligned = /<w:jc w:val="(center|right|both)"\/>/.test(xml);
