@@ -45,7 +45,6 @@ function releaseUrls() { stopPages(); state.urls.forEach(URL.revokeObjectURL); s
 function renderInto(el, tab) {
   if (!tab) { el.innerHTML = ""; return; }
   if (tab.error) { el.innerHTML = `<p class="error">변환하지 못했습니다: ${esc(tab.error)}</p>`; return; }
-  if (tab.key === "md") { el.innerHTML = `<pre>${esc(tab.text)}</pre>`; return; }
   el.innerHTML = blocksHtml(tab.blocks, state.urls) || `<p class="muted">내용이 없습니다</p>`;
 }
 
@@ -221,7 +220,7 @@ function showSingle() {
   for (const b of $("tabs").children) b.setAttribute("aria-selected", b.classList.toggle("on", b.dataset.key === state.active));
   const bits = [];
   if (tab.original) bits.push("원본 파일을 읽은 결과");
-  else if (tab.key !== "md" && !tab.pending) bits.push("변환한 파일을 다시 읽은 결과");
+  else if (!tab.pending) bits.push("변환한 파일을 다시 읽은 결과");
   if (tab.note) bits.push(tab.note);
   if (tab.ms) bits.push(`${tab.ms}ms`);
   const paged = viewable(tab), pages = state.view === "pages" && !!paged;

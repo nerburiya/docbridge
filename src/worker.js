@@ -15,7 +15,6 @@ const MIME = {
   hwp: "application/x-hwp",
   hwpx: "application/hwp+zip",
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  md: "text/markdown;charset=utf-8",
 };
 
 let current = null; // { id, tabs: Map<key, tab> }
@@ -114,8 +113,6 @@ async function open(id, name, bytes) {
   const from = tabs.find((t) => t.ext === "hwpx" && t.bytes);
   if (type !== "hwp" && from) tabs.push({ key: "hwp", label: "HWP", ext: "hwp", from: from.key, pending: true });
 
-  const mdBytes = new TextEncoder().encode(src.markdown);
-  tabs.push({ key: "md", label: "Markdown", ext: "md", mime: MIME.md, bytes: mdBytes, text: src.markdown, ms: 0 });
 
   current = { id, tabs: new Map(tabs.map((t) => [t.key, t])) };
   return { id, name, base, type, version: VERSION, totalMs: Math.round(now() - t0), tabs };

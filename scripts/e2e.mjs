@@ -174,16 +174,16 @@ for (const sample of samples) {
     }
     const info = await page.$eval("#pane", (p) => ({ text: p.innerText.trim().length, error: !!p.querySelector(".error"), tables: p.querySelectorAll("table").length }));
     check(!t.err && !info.error && info.text > 0, `tab ${t.label}: ${info.text} chars, ${info.tables} tables`);
-    if (sample === "images.docx" && t.key !== "md") {
+    if (sample === "images.docx") {
       const shown = await page.$$eval("#pane img", (is) => is.length);
       check(shown === 5, `tab ${t.label}: shows ${shown} of 5 pictures`);
     }
     if (sample === "textbox-nested.hwpx" || sample.startsWith("licbyl")) {
       const nested = await page.$$eval("#pane td table, #pane th table", (ts) => ts.length);
-      check(t.key === "md" || nested > 0 || (t.key === "docx" && sample === "textbox-nested.hwpx"), // these sit in a text box, which kordoc reads from DOCX as text
+      check(nested > 0 || (t.key === "docx" && sample === "textbox-nested.hwpx"), // these sit in a text box, which kordoc reads from DOCX as text
         `tab ${t.label}: ${nested} tables inside cells`);
     }
-    if (sample === "pictures.hwpx" && t.key !== "md") {
+    if (sample === "pictures.hwpx") {
       // stored without compression, as Hangul does with JPEG
       const shown = await page.$$eval("#pane img", (is) => is.length), lost = await page.$eval("#pane", (p) => p.innerText.includes("[이미지"));
       check(shown === 10 && !lost, `tab ${t.label}: shows ${shown} of 10 pictures`);
@@ -529,7 +529,6 @@ for (const sample of samples) {
         }
       }
     }
-    if (f.endsWith(".md")) check(bytes.length > 0, `download ${f}: ${bytes.length} bytes`);
   }
   await page.click("#mode-single");
 }
