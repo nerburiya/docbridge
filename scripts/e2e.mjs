@@ -128,7 +128,7 @@ for (const sample of samples) {
   if (sample === "objects.hwpx") check(/같음 11 달라짐 0 왼쪽만 1 오른쪽만 2/.test(stats), "compare differs only in the form field prompt and the caption");
   // pictures.hwpx: kordoc leaves out the three pictures in a table cell when it reads the DOCX
   else if (sample === "pictures.hwpx") check(/달라짐 0 왼쪽만 3 오른쪽만 0/.test(stats), "compare differs only in the pictures in a cell");
-  else if (!sample.endsWith(".docx") || ["notes.docx", "boxes.docx", "tabs.docx"].includes(sample)) check(/달라짐 0 왼쪽만 0 오른쪽만 0/.test(stats), "compare has no differences");
+  else if (!sample.endsWith(".docx") || ["notes.docx", "boxes.docx", "tabs.docx", "spacing.docx"].includes(sample)) check(/달라짐 0 왼쪽만 0 오른쪽만 0/.test(stats), "compare has no differences");
   // DOCX original shows run-level formatting, so it lines up with its HWPX (sample.docx has one partly bold paragraph)
   if (sample.endsWith(".docx")) {
     const partBold = await page.$$eval("strong", (ss) => ss.some((s) => s.closest(".blk") && s.closest(".blk").innerText.trim().length > s.innerText.length + 5));
@@ -235,7 +235,10 @@ for (const sample of samples) {
         const m = /<hp:margin header="(\d+)" footer="(\d+)"[^>]* top="(\d+)" bottom="(\d+)"/.exec(xml);
         const mar = /<w:pgMar [^>]*>/.exec(strFromU8(unzipSync(await readFile(path.join(dist, "samples", sample)))["word/document.xml"]))[0];
         const tw = (k) => +new RegExp(`w:${k}="(\\d+)"`).exec(mar)[1] * 5;
-        check(+m[1] + +m[3] === tw("top") && +m[2] + +m[4] === tw("bottom"), `download ${f}: page margins match Word`);
+        // a header taller than its margin pushes the body: 720 + 4 lines of 13 pt
+        // and so does the footer of notes.docx, by 4.6 pt (measured in Word)
+        const top = sample === "spacing.docx" ? (720 + 4 * 260) * 5 : tw("top"), bottom = sample === "notes.docx" ? 7660 : tw("bottom");
+        check(+m[1] + +m[3] === top && +m[2] + +m[4] === bottom, `download ${f}: page margins match Word`);
         if (sample === "tabs.docx") {
           const head = strFromU8(z["Contents/header.xml"]);
           const stops = (text) => {
@@ -247,6 +250,20 @@ for (const sample of samples) {
           const got = ["왼쪽 머리말", "제1장", "부록", "내어쓰기", "금액"].map(stops);
           const want = ["22565 CENTER NONE, 45130 RIGHT NONE", "45130 RIGHT DASH", "20000 LEFT NONE", "5000 LEFT NONE", "30000 DECIMAL DOT"];
           check(JSON.stringify(got) === JSON.stringify(want) && /tabStopVal="4000"/.test(xml), `download ${f}: tab stops ${got.join(" / ")}`);
+        }
+        if (sample === "spacing.docx") {
+          const head = strFromU8(z["Contents/header.xml"]);
+          const paras = xml.split("<hp:p ").slice(1), at = (t) => paras.findIndex((p) => p.includes(t));
+          const shape = (kind, id) => new RegExp(`<hh:${kind} id="${id}"[\\s\\S]*?</hh:${kind}>`).exec(head)[0];
+          const run = (t) => shape("charPr", new RegExp(`charPrIDRef="(\\d+)"><hp:t>${t}`).exec(xml)[1]);
+          const para = (t) => shape("paraPr", /paraPrIDRef="(\d+)"/.exec(paras[at(t)])[1]);
+          const prev = (t) => +/<hc:prev value="(\d+)"/.exec(para(t))[1];
+          // 0.5 and 1 pt of 10 pt, 80 % wide
+          const letters = /<hh:spacing hangul="-5"/.test(run("좁힌")) && /<hh:spacing hangul="10"/.test(run("넓힌")) && /<hh:ratio hangul="80"/.test(run("줄인"));
+          const breaks = /breakNonLatinWord="KEEP_WORD"/.test(para("한글과 워드는")) && /breakNonLatinWord="BREAK_WORD"/.test(para("어절 단위"));
+          const pages = [at("쪽 나눔 뒤"), at("구역 뒤")].every((i) => /^[^>]*pageBreak="1"/.test(paras[i])) && (xml.match(/ pageBreak="1"/g) || []).length === 2;
+          const space = [prev("자동 간격 문단"), prev("쪽 나눔 뒤"), prev("구역 뒤")].join(); // 14 pt less the 10 before it; dropped; kept
+          check(letters && breaks && pages && space === "400,0,2400", `download ${f}: letter spacing and width (${letters}), word breaking (${breaks}), page and section breaks (${pages}), space before (${space})`);
         }
         if (sample === "notes.docx") {
           const header = /<hp:header [^>]*applyPageType="BOTH">(?:(?!<\/hp:header>)[\s\S])*2026년 사업 보고서/.test(xml);

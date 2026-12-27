@@ -47,6 +47,7 @@ export const kid = (el, name) => el?.kids.find((k) => typeof k === "object" && k
 const val = (el, a = "w:val") => el?.attrs[a];
 const num = (el, a) => { const v = el?.attrs[a]; return v == null || v === "" || isNaN(+v) ? undefined : +v; };
 const on = (el) => (el ? !/^(0|false|off)$/i.test(val(el) ?? "1") : undefined);
+const flag = (el, a) => { const v = el?.attrs[a]; return v == null ? undefined : !/^(0|false|off)$/i.test(v); };
 const def = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
 
 // ---------- DOCX reading ----------
@@ -62,6 +63,8 @@ function runProps(rPr, theme) {
     underline: u ? val(u) !== "none" : undefined,
     script: { superscript: "sup", subscript: "sub", baseline: "" }[val(kid(rPr, "w:vertAlign"))],
     strike: on(kid(rPr, "w:strike")) ?? on(kid(rPr, "w:dstrike")),
+    ratio: num(kid(rPr, "w:w"), "w:val"), // %
+    spacing: num(kid(rPr, "w:spacing"), "w:val"), // twips
     size: num(kid(rPr, "w:sz"), "w:val") && num(kid(rPr, "w:sz"), "w:val") / 2, // pt
     fontH: f && (f.attrs["w:eastAsia"] || theme[f.attrs["w:eastAsiaTheme"]] || f.attrs["w:ascii"] || theme[f.attrs["w:asciiTheme"]]),
     fontL: f && (f.attrs["w:ascii"] || theme[f.attrs["w:asciiTheme"]] || f.attrs["w:hAnsi"] || theme[f.attrs["w:hAnsiTheme"]]),
@@ -81,12 +84,15 @@ function paraProps(pPr) {
     first: hanging != null ? -hanging : num(ind, "w:firstLine"),
     before: num(sp, "w:before"),
     after: num(sp, "w:after"),
+    beforeAuto: flag(sp, "w:beforeAutospacing"),
+    afterAuto: flag(sp, "w:afterAutospacing"),
     line: num(sp, "w:line"),
     lineRule: sp?.attrs["w:lineRule"],
     outline: num(kid(pPr, "w:outlineLvl"), "w:val"),
     numId: val(kid(np, "w:numId")),
     ilvl: num(kid(np, "w:ilvl"), "w:val"),
     pageBreak: on(kid(pPr, "w:pageBreakBefore")),
+    wordWrap: on(kid(pPr, "w:wordWrap")),
     contextual: on(kid(pPr, "w:contextualSpacing")),
     borders: kid(pPr, "w:pBdr") && readBorders(kid(pPr, "w:pBdr")),
     shade: readShade(pPr),
@@ -528,7 +534,7 @@ function collectRuns(el, ctx, baseR, out, para) {
     }
   }
 }
-const same = (a, b) => ["bold", "italic", "underline", "strike", "script", "size", "fontH", "fontL", "color"].every((k) => a[k] === b[k]);
+const same = (a, b) => ["bold", "italic", "underline", "strike", "script", "size", "ratio", "spacing", "fontH", "fontL", "color"].every((k) => a[k] === b[k]);
 function push(out, props, text) {
   if (!text) return;
   const last = out[out.length - 1];
@@ -560,11 +566,15 @@ function readPara(p, ctx) {
     marker = listMarker(ctx, pp.numId, pp.ilvl ?? 0);
     if (marker) pp = mergeP(base, marker.p, direct);
   }
+  if (pp.beforeAuto) pp.before = 280; // "auto" is 14 pt, whatever the number next to it says
+  if (pp.afterAuto) pp.after = 280;
   const baseR = { ...ctx.styles.defaults.r, ...ctx.cell?.r, ...st.r };
   const para = { kind: "p", style, pp, runs: [], heading: headingLevel(st.names, pp.outline), pageBreak: !!pp.pageBreak, fields: [] };
   collectRuns(p, ctx, baseR, para.runs, para);
   // a paragraph with nothing but a page break stays on the page before it
   if (para.pageBreak && !para.runs.length && !pp.pageBreak) { para.pageBreak = false; para.breakAfter = true; }
+  // the last paragraph of a section: the next section starts a page
+  if (ctx.newPage.has(kid(pPr, "w:sectPr"))) para.breakAfter = para.sectionEnd = true;
   // Hangul measures a floating picture from the line it is anchored in, Word from the paragraph's top
   const atTop = (r) => r.img?.anchor?.v.rel === "PARA" && !r.img.anchor.byLine;
   para.runs = [...para.runs.filter(atTop), ...para.runs.filter((r) => !atTop(r))];
@@ -642,8 +652,12 @@ function readBody(el, ctx) {
     else if (k.name === "w:tbl") out.push(readTable(k, ctx));
     else if (k.name === "w:sdt") out.push(...readBody(kid(k, "w:sdtContent"), ctx));
     else if (k.name === "w:customXml") out.push(...readBody(k, ctx));
-    if (prev?.breakAfter && out[out.length - 1] !== prev) out[out.indexOf(prev) + 1].pageBreak = true;
+    const next = prev && out[out.indexOf(prev) + 1];
+    if (prev?.breakAfter && next) { next.pageBreak = true; next.newSection = prev.sectionEnd; }
   }
+  if (out[0]?.pp?.beforeAuto) out[0].pp.before = 0;
+  // Word drops the space before the first paragraph after a page break, not after a section break
+  for (const b of out) if (b.kind === "p" && b.pageBreak && !b.newSection && !(b.pp.pageBreak && ctx.mode < 15)) b.pp.before = 0;
   // Between two paragraphs Word uses the larger of "after" and "before" (none of a paragraph's own
   // between equal styles with contextualSpacing); Hangul adds the two up
   for (let i = 1; i < out.length; i++) {
@@ -738,7 +752,12 @@ export function readDocx(bytes) {
   }
   const body = kid(kid(parseXml(part("word/document.xml")), "w:document"), "w:body");
   if (!body) throw new Error("DOCX 본문(word/document.xml)을 찾을 수 없습니다");
+  const settings = part("word/settings.xml");
+  ctx.mode = +/w:name="compatibilityMode"[^>]*w:val="(\d+)"/.exec(settings || "")?.[1] || 12;
   const sect = kid(body, "w:sectPr");
+  // how a section starts is written at its own end, so look at the one after
+  const sects = find(body, "w:sectPr");
+  ctx.newPage = new Set(sects.filter((_, i) => sects[i + 1] && !/^(continuous|nextColumn)$/.test(val(kid(sects[i + 1], "w:type")) || "")));
   const sz = kid(sect, "w:pgSz"), mar = kid(sect, "w:pgMar");
   const page = {
     w: num(sz, "w:w") ?? 11906, h: num(sz, "w:h") ?? 16838, landscape: sz?.attrs["w:orient"] === "landscape",
@@ -746,7 +765,6 @@ export function readDocx(bytes) {
     header: num(mar, "w:header") ?? 720, footer: num(mar, "w:footer") ?? 720, gutter: num(mar, "w:gutter") ?? 0,
   };
   const blocks = readBody(body, ctx);
-  const settings = part("word/settings.xml");
   const evenOdd = !!on(kid(settings && kid(parseXml(settings), "w:settings"), "w:evenAndOddHeaders"));
   const stories = readStories(body, ctx, part, evenOdd);
   const tabStep = num(kid(settings && kid(parseXml(settings), "w:settings"), "w:defaultTabStop"), "w:val") || 720;
@@ -781,6 +799,19 @@ function lineShape(b) {
   return { size, factor: line / size };
 }
 
+// Height of a line in HWPUNIT, as Word has it
+function lineHeight(b) {
+  const { size, factor } = lineShape(b), pp = b.pp, one = size * factor * 100;
+  if (!pp.line || !pp.lineRule || pp.lineRule === "auto") return one * ((pp.line || 240) / 240);
+  return pp.lineRule === "exact" ? pp.line * HU : Math.max(one, pp.line * HU);
+}
+
+// Height of a header or footer in twips. ponytail: every paragraph counts as one line, wrapped ones come out short
+const storyHeight = (blocks) => blocks.reduce((sum, b) => sum + (b.kind === "p"
+  ? (b.pp.before || 0) + (b.pp.after || 0) + Math.max(lineHeight(b), ...b.runs.map((r) => (r.img && !r.img.anchor ? r.img.h : 0))) / HU
+  : b.rows.reduce((h, row) => h + (row.exact && row.height ? row.height
+    : Math.max(row.height || 0, ...row.cells.map((c) => (c.rowSpan > 1 ? 0 : c.margins.top + c.margins.bottom + storyHeight(c.blocks))))), 0)), 0);
+
 // Word centres text in its line, Hangul puts the whole gap below it: half of that gap, in HWPUNIT
 function halfLead(pp, { size, factor }) {
   if (pp.line && pp.lineRule && pp.lineRule !== "auto") return Math.max(0, Math.round((pp.line * HU - size * 100) / 2));
@@ -808,12 +839,14 @@ class Header {
   char(r) {
     const h = this.font(r.fontH || r.fontL), l = this.font(r.fontL || r.fontH);
     const size = Math.round((r.size || 10) * 100);
-    const key = [h, l, size, r.color, !!r.bold, !!r.italic, !!r.underline, !!r.strike, r.script || ""].join("|");
+    // Hangul counts letter spacing in % of the font size
+    const ratio = Math.min(200, Math.max(50, r.ratio || 100)), spacing = Math.min(50, Math.max(-50, Math.round(((r.spacing || 0) * HU * 100) / size)));
+    const key = [h, l, size, ratio, spacing, r.color, !!r.bold, !!r.italic, !!r.underline, !!r.strike, r.script || ""].join("|");
     if (!this.chars.has(key)) {
       const id = this.charNext++;
-      this.chars.set(key, `<hh:charPr id="${id}" height="${size}" textColor="${r.color || "#000000"}" shadeColor="none" useFontSpace="0" useKerning="0" symMark="NONE" borderFillIDRef="1">`
+      this.chars.set(key, `<hh:charPr id="${id}" height="${size}" textColor="${r.color || "#000000"}" shadeColor="none" useFontSpace="1" useKerning="0" symMark="NONE" borderFillIDRef="1">`
         + `<hh:fontRef hangul="${h}" latin="${l}" hanja="${h}" japanese="${h}" other="${l}" symbol="${l}" user="${l}"/>`
-        + `<hh:ratio ${ALL7(100)}/><hh:spacing ${ALL7(0)}/><hh:relSz ${ALL7(100)}/><hh:offset ${ALL7(0)}/>`
+        + `<hh:ratio ${ALL7(ratio)}/><hh:spacing ${ALL7(spacing)}/><hh:relSz ${ALL7(100)}/><hh:offset ${ALL7(0)}/>`
         + (r.italic ? "<hh:italic/>" : "") + (r.bold ? "<hh:bold/>" : "")
         + (r.underline ? '<hh:underline type="BOTTOM" shape="SOLID" color="#000000"/>' : "")
         + (r.strike ? '<hh:strikeout shape="SOLID" color="#000000"/>' : "")
@@ -850,14 +883,15 @@ class Header {
     const gap = (side) => Math.max(0, (edges[side]?.type ? edges[side].space * 100 : 0) + ({ top: lead, bottom: -lead }[side] || 0));
     const joined = boxed && (pp.joinNext || pp.joinPrev) ? 1 : 0;
     const tab = this.tab(pp.tabs);
-    const key = [align, heading, tab, fill, joined, gap("left"), gap("right"), gap("top"), gap("bottom"), m.intent, m.left, m.right, m.prev, m.next, ls.type, ls.value].join("|");
+    const breaks = pp.wordWrap === false ? "KEEP_WORD" : "BREAK_WORD"; // named the wrong way round: KEEP_WORD breaks between any two letters
+    const key = [align, breaks, heading, tab, fill, joined, gap("left"), gap("right"), gap("top"), gap("bottom"), m.intent, m.left, m.right, m.prev, m.next, ls.type, ls.value].join("|");
     if (!this.paras.has(key)) {
       const id = this.paraNext++;
       const hm = (t, v) => `<hc:${t} value="${Math.round(v)}" unit="HWPUNIT"/>`;
       this.paras.set(key, `<hh:paraPr id="${id}" tabPrIDRef="${tab}" condense="0" fontLineHeight="0" snapToGrid="0" suppressLineNumbers="0" checked="0" textDir="AUTO">`
         + `<hh:align horizontal="${align}" vertical="BASELINE"/>`
         + (heading ? `<hh:heading type="OUTLINE" idRef="0" level="${heading - 1}"/>` : '<hh:heading type="NONE" idRef="0" level="0"/>')
-        + '<hh:breakSetting breakLatinWord="KEEP_WORD" breakNonLatinWord="BREAK_WORD" widowOrphan="0" keepWithNext="0" keepLines="0" pageBreakBefore="0" lineWrap="BREAK"/>'
+        + `<hh:breakSetting breakLatinWord="KEEP_WORD" breakNonLatinWord="${breaks}" widowOrphan="0" keepWithNext="0" keepLines="0" pageBreakBefore="0" lineWrap="BREAK"/>`
         + '<hh:autoSpacing eAsianEng="0" eAsianNum="0"/>'
         + `<hh:margin>${hm("intent", m.intent)}${hm("left", m.left)}${hm("right", m.right)}${hm("prev", m.prev)}${hm("next", m.next)}</hh:margin>`
         + `<hh:lineSpacing type="${ls.type}" value="${Math.round(ls.value)}" unit="HWPUNIT"/>`
@@ -1012,10 +1046,8 @@ function writeTable(t, head, maxW) {
     const m = Object.fromEntries(Object.entries(c.margins).map(([k, v]) => [k, v * HU]));
     const last = c.blocks.at(-1);
     if (last?.kind === "p" && !row.exact) {
-      const { size, factor } = lineShape(last), pp = last.pp, auto = !pp.lineRule || pp.lineRule === "auto";
-      const line = !pp.line || auto ? size * factor * 100 * ((pp.line || 240) / 240) : pp.lineRule === "exact" ? pp.line * HU : Math.max(size * factor * 100, pp.line * HU);
-      const rest = last.runs.some((r) => r.img && !r.img.anchor) ? 0 : Math.max(0, line - size * 100);
-      m.top += rest / 2; m.bottom += rest / 2 + (pp.after || 0) * HU;
+      const rest = last.runs.some((r) => r.img && !r.img.anchor) ? 0 : Math.max(0, lineHeight(last) - lineShape(last).size * 100);
+      m.top += rest / 2; m.bottom += rest / 2 + (last.pp.after || 0) * HU;
     }
     c.pad = Object.fromEntries(Object.entries(m).map(([k, v]) => [k, Math.round(v)]));
   }
@@ -1053,6 +1085,12 @@ export async function docxToHwpx(bytes) {
   const sec = strFromU8(z["Contents/section0.xml"]);
 
   const p = doc.page;
+  // A header or footer taller than its margin pushes the body away in Word and runs into it in Hangul.
+  // A negative margin in Word means: do not push
+  for (const [side, kind] of [["top", "header"], ["bottom", "footer"]]) {
+    const tall = Math.max(0, ...doc.hf.filter((h) => h.kind === kind).map((h) => p[kind] + storyHeight(h.blocks)));
+    p[side] = p[side] < 0 ? -p[side] : Math.round(Math.max(p[side], tall));
+  }
   const [pw, ph] = p.landscape ? [Math.min(p.w, p.h), Math.max(p.w, p.h)] : [p.w, p.h];
   // Hangul's body starts at top + header: "top" is paper to header, "header" is header to body
   const top = Math.min(p.header, p.top), bottom = Math.min(p.footer, p.bottom);
