@@ -93,6 +93,8 @@ for (const sample of samples) {
   // HWP/HWPX conversions must not lose, split or join any line
   // objects.hwpx: kordoc reads the prompt of an empty form field and skips the table caption; the DOCX is the other way round
   if (sample === "objects.hwpx") check(/같음 11 달라짐 0 왼쪽만 1 오른쪽만 2/.test(stats), "compare differs only in the form field prompt and the caption");
+  // pictures.hwpx: kordoc leaves out the three pictures in a table cell when it reads the DOCX
+  else if (sample === "pictures.hwpx") check(/달라짐 0 왼쪽만 3 오른쪽만 0/.test(stats), "compare differs only in the pictures in a cell");
   else if (!sample.endsWith(".docx") || ["notes.docx", "boxes.docx", "tabs.docx"].includes(sample)) check(/달라짐 0 왼쪽만 0 오른쪽만 0/.test(stats), "compare has no differences");
   // DOCX original shows run-level formatting, so it lines up with its HWPX (sample.docx has one partly bold paragraph)
   if (sample.endsWith(".docx")) {
@@ -136,6 +138,12 @@ for (const sample of samples) {
         const notes = part(/word\/footnotes\.xml$/).includes("둘째 각주입니다.") && part(/word\/endnotes\.xml$/).includes("미주입니다.");
         const refs = (part(/word\/document\.xml$/).match(/<w:(footnote|endnote)Reference /g) || []).length;
         check(header && number && notes && refs === 3, `download ${f}: header (${header}), page number (${number}), notes (${notes}), ${refs} note marks`);
+      } else if (sample === "pictures.hwpx" && f.endsWith(".docx")) {
+        // pictures of one paragraph stay in one paragraph: two inline, three in a cell, two floating 120 pt apart
+        const paras = strFromU8(unzipSync(bytes)["word/document.xml"]).split("<w:p>").filter((p) => p.includes("<w:drawing>"));
+        const counts = paras.map((p) => p.split("<w:drawing>").length - 1);
+        const apart = /<w:tab w:val="left" w:pos="2600"\/>/.test(paras.at(-1)) && /<w:ind w:left="200"\/>/.test(paras.at(-1));
+        check(counts.join() === "2,3,2" && apart, `download ${f}: pictures side by side (${counts}), floating ones keep their distance (${apart})`);
       } else if (sample === "tabs.hwpx" && f.endsWith(".docx")) {
         const xml = strFromU8(unzipSync(bytes)["word/document.xml"]);
         const of = (text) => xml.split("<w:p>").find((p) => p.includes(text)) || "";

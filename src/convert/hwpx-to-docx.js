@@ -117,7 +117,7 @@ function readHeader(xml) {
 }
 
 // ---------- section*.xml -> model ----------
-// model: { kind:"p", pp, runs:[{text, ...charPr}], pageBreak } | { kind:"tbl", ... } | { kind:"img", ... }
+// model: { kind:"p", pp, runs:[{text, ...charPr}], pageBreak } | { kind:"tbl", ... } | { kind:"img", pics:[...], ... }
 function textOf(t) {
   let s = "";
   for (const k of t.kids) {
@@ -344,7 +344,16 @@ function readParas(list, ctx) {
       const pos = kid(el, "hp:pos"), om = kid(el, "hp:outMargin"), inline = at(pos, "treatAsChar") === "1", down = at(pos, "vertRelTo") === "PARA" ? Math.max(0, n(pos, "vertOffset") | 0) : 0;
       blocks[0].before = (pp.prev || 0) + n(om, "top") + (inline || isBelow(el) ? 0 : down);
       blocks.at(-1).after = (pp.next || 0) + n(om, "bottom") + (inline && segs.length ? Math.max(0, n(segs.at(-1), "spacing")) : 0);
-      if (isBelow(el)) below.push(...blocks);
+      const blank = !cur.runs.some((r) => r.text.trim() || r.note || r.field || r.shape);
+      // spaces typed to push an inline picture along
+      if (inline && blank && blocks[0].kind === "img") blocks[0].pics[0].lead = cur.runs;
+      // Pictures of one paragraph stand side by side
+      const row = blank && blocks.length === 1 && [out.length > start && out.at(-1), below.at(-1)].find((b) => b && beside(b, blocks[0]));
+      if (row) {
+        flush();
+        row.pics.push(...blocks[0].pics);
+        if (!row.inline) row.pics.sort((a, b) => a.x - b.x);
+      } else if (isBelow(el)) below.push(...blocks);
       else { flush(); out.push(...blocks); }
     };
     let marker = paraMarker(pp.head, ctx);
@@ -382,8 +391,27 @@ function readParas(list, ctx) {
   return out;
 }
 
+// Does this picture go on the line of the ones before it? Inline ones follow each other like letters;
+// floating ones do when they overlap in height only (300: Hangul users let them touch)
+function beside(row, img) {
+  if (row.kind !== "img" || img.kind !== "img" || row.inline !== img.inline) return false;
+  const [b] = img.pics;
+  return row.inline || row.pics.every((a) => a.x !== undefined && b.x !== undefined
+    && (a.x + a.w <= b.x + 300 || b.x + b.w <= a.x + 300) && a.y < b.y + b.h && b.y < a.y + a.h);
+}
+
+// Height of the lines the pictures take
+function picsHeight({ pics }, w) {
+  let sum = 0, line = 0, x = 0;
+  for (const p of pics) {
+    if (x && x + p.w > w) { sum += line; line = x = 0; }
+    x += p.w; line = Math.max(line, p.h);
+  }
+  return sum + line;
+}
+
 // Rough height of a cell's contents, in a cell of width w
-const filled = (blocks, w) => blocks.reduce((sum, b) => sum + (b.kind === "tbl" ? b.rowH.reduce((x, y) => x + y, 0) : b.kind === "img" ? b.h
+const filled = (blocks, w) => blocks.reduce((sum, b) => sum + (b.kind === "tbl" ? b.rowH.reduce((x, y) => x + y, 0) : b.kind === "img" ? picsHeight(b, w)
   : b.thin ? 0 : (b.pp.prev || 0) + (b.pp.next || 0) + (b.seg ? b.seg.lines * (b.seg.height + b.seg.gap) : Math.max(1, Math.ceil(textWidth(b) / w)) * (b.runs[0]?.size || 10) * 130)), 0);
 
 // Rough width of a paragraph set on one line
@@ -495,11 +523,8 @@ function readPic(pic, ctx, align) {
   // 0 in curSz: that side was never resized
   const side = (a) => ["hp:curSz", "hp:sz", "hp:orgSz"].map((k) => n(kid(pic, k), a)).find(Boolean) || 0;
   const pos = kid(pic, "hp:pos"), floats = at(pos, "treatAsChar") === "0";
-  return {
-    kind: "img", ...file, w: side("width"), h: side("height"),
-    align: floats ? at(pos, "horzAlign") : align,
-    left: floats && at(pos, "horzAlign") === "LEFT" && /PARA|COLUMN/.test(at(pos, "horzRelTo")) ? Math.max(0, n(pos, "horzOffset") | 0) : 0,
-  };
+  const x = floats && at(pos, "horzAlign") === "LEFT" && /PARA|COLUMN/.test(at(pos, "horzRelTo")) ? n(pos, "horzOffset") | 0 : undefined;
+  return { kind: "img", inline: !floats, align: floats ? at(pos, "horzAlign") : align, pics: [{ ...file, w: side("width"), h: side("height"), x, y: n(pos, "vertOffset") | 0 }] };
 }
 
 export function readHwpx(bytes) {
@@ -758,12 +783,22 @@ function table(t, ctx, maxW) {
   });
 }
 
-function image(b, maxW) {
-  // 75 HWPUNIT per px at 96 dpi; fit the column
-  let w = b.w / 75 || 300, h = b.h / 75 || 200;
-  const maxPx = maxW / 15;
-  if (w > maxPx) { h *= maxPx / w; w = maxPx; }
-  return new Paragraph({ pageBreakBefore: b.pageBreak || undefined, spacing: { before: Math.round((b.before || 0) * TW), after: Math.round((b.after || 0) * TW) }, alignment: ALIGN[b.align], indent: b.left ? { left: Math.max(0, Math.min(Math.round(b.left * TW), maxW - Math.round(w * 15))) } : undefined, children: [new ImageRun({ type: b.type, data: b.data, transformation: { width: Math.round(w), height: Math.round(h) } })] });
+function image(b, ctx, maxW) {
+  const runs = [], tabStops = [];
+  let left = 0, end = 0; // of the first picture; of the picture before, in twips
+  for (const p of b.pics) {
+    // 75 HWPUNIT per px at 96 dpi; fit the column
+    let w = p.w / 75 || 300, h = p.h / 75 || 200;
+    const maxPx = maxW / 15;
+    if (w > maxPx) { h *= maxPx / w; w = maxPx; }
+    const x = Math.max(0, Math.min(Math.round((p.x || 0) * TW), maxW - Math.round(w * 15)));
+    if (!runs.length) left = end = x;
+    else if (x > end + 10) { tabStops.push({ type: TabStopType.LEFT, position: x }); runs.push(new TextRun({ children: [new Tab()] })); end = x; }
+    runs.push(...(p.lead || []).flatMap((r) => textRuns(r, ctx)));
+    runs.push(new ImageRun({ type: p.type, data: p.data, transformation: { width: Math.round(w), height: Math.round(h) } }));
+    end += Math.round(w * 15);
+  }
+  return new Paragraph({ pageBreakBefore: b.pageBreak || undefined, spacing: { before: Math.round((b.before || 0) * TW), after: Math.round((b.after || 0) * TW) }, alignment: ALIGN[b.align], indent: left ? { left } : undefined, tabStops: tabStops.length ? tabStops : undefined, children: runs });
 }
 
 // Word needs a paragraph after a table at the end of a cell and between two tables;
@@ -784,7 +819,7 @@ function children(blocks, ctx, maxW, lineW = maxW) {
     if (brk || above > 20 || (b.kind === "tbl" && out[out.length - 1] instanceof Table)) out.push(spacer(above, brk || undefined));
     gap = b.kind === "tbl" ? Math.round((b.after || 0) * TW) : 0;
     if (b.kind === "p") out.push(paragraph(b, ctx, lineW));
-    else if (b.kind === "img") out.push(image(b, maxW));
+    else if (b.kind === "img") out.push(image(b, ctx, maxW));
     else out.push(table(b, ctx, maxW));
   }
   return out;
