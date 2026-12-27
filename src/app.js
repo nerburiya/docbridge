@@ -226,6 +226,15 @@ function buildCompareSelects() {
   $("right").value = pick(kept[1], 1);
 }
 
+// The block or table cell a line came from; the one around it if that is not drawn by itself
+function placeIn(pane, at) {
+  for (; at; at = at.slice(0, Math.max(0, at.lastIndexOf(".")))) {
+    const el = $(pane).querySelector(`[data-i="${at}"]`);
+    if (el) return el;
+  }
+  return null;
+}
+
 async function showCompare() {
   releaseUrls();
   const a = $("left").value, b = $("right").value;
@@ -245,8 +254,8 @@ async function showCompare() {
       `<span class="chip added">오른쪽만 ${s.added}</span>`;
     for (const p of d.pairs) {
       if (p.type === "unchanged") continue;
-      if (p.a != null) $("paneL").querySelector(`.blk[data-i="${p.a}"]`)?.classList.add(p.type);
-      if (p.b != null) $("paneR").querySelector(`.blk[data-i="${p.b}"]`)?.classList.add(p.type);
+      placeIn("paneL", p.a)?.classList.add(p.type);
+      placeIn("paneR", p.b)?.classList.add(p.type);
     }
     $("next").disabled = !(s.modified + s.removed + s.added);
   } catch (e) { toast(e.message); }
@@ -260,11 +269,14 @@ $("next").addEventListener("click", () => {
   if (!changes.length) return;
   state.diffCursor = (state.diffCursor + 1) % changes.length;
   const p = changes[state.diffCursor];
-  document.querySelectorAll(".blk.focus").forEach((el) => el.classList.remove("focus"));
-  for (const [pane, i] of [["paneL", p.a], ["paneR", p.b]]) {
-    if (i == null) continue;
-    const el = $(pane).querySelector(`.blk[data-i="${i}"]`);
-    if (el) { el.classList.add("focus"); $(pane).scrollTop = el.offsetTop - 40; }
+  document.querySelectorAll(".focus").forEach((el) => el.classList.remove("focus"));
+  syncing = true; // each pane goes to its own place
+  requestAnimationFrame(() => (syncing = false));
+  const before = state.diff.pairs.slice(0, state.diff.pairs.indexOf(p));
+  for (const [pane, side] of [["paneL", "a"], ["paneR", "b"]]) {
+    // On one side only: the other pane shows the last place before it that both have
+    const el = placeIn(pane, p[side] ?? before.findLast((q) => q.a && q.b)?.[side]);
+    if (el) { if (p[side]) el.classList.add("focus"); $(pane).scrollTop += el.getBoundingClientRect().top - $(pane).getBoundingClientRect().top - 40; }
   }
 });
 

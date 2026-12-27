@@ -21,7 +21,7 @@ function inline(b) {
   return html;
 }
 
-function table(t, urls) {
+function table(t, urls, at) {
   const cols = Math.max(1, t.cols);
   const covered = Array.from({ length: t.rows }, () => new Array(cols).fill(false));
   let html = "";
@@ -38,8 +38,8 @@ function table(t, urls) {
         if (rr !== r || cc !== c) covered[rr][cc] = true;
       }
       const tag = cell.isHeader || (r === 0 && t.hasHeader) ? "th" : "td";
-      const body = cell.blocks?.length ? blocksHtml(cell.blocks, urls, false) : esc(cell.text).replace(/\n/g, "<br>");
-      html += `<${tag}${cs > 1 ? ` colspan="${cs}"` : ""}${rs > 1 ? ` rowspan="${rs}"` : ""}>${body}</${tag}>`;
+      const body = cell.blocks?.length ? blocksHtml(cell.blocks, urls, `${at}.${r}.${c}`) : esc(cell.text).replace(/\n/g, "<br>");
+      html += `<${tag} data-i="${at}.${r}.${c}"${cs > 1 ? ` colspan="${cs}"` : ""}${rs > 1 ? ` rowspan="${rs}"` : ""}>${body}</${tag}>`;
     }
     html += "</tr>";
   }
@@ -70,10 +70,10 @@ function image(b, urls) {
   return `<figure><img src="${url}" alt="${esc(b.alt || "")}"></figure>`;
 }
 
-function blockHtml(b, urls) {
+function blockHtml(b, urls, at) {
   switch (b.type) {
     case "heading": { const l = Math.min(Math.max(b.level || 1, 1), 6); return `<h${l}>${inline(b)}</h${l}>`; }
-    case "table": return b.table ? table(b.table, urls) : "";
+    case "table": return b.table ? table(b.table, urls, at) : "";
     case "list": return list(b, urls);
     case "image": return image(b, urls);
     case "separator": return "<hr>";
@@ -81,9 +81,9 @@ function blockHtml(b, urls) {
   }
 }
 
-/** Top-level blocks get a wrapper with data-i so the diff view can mark them. */
-export function blocksHtml(blocks, urls = [], wrap = true) {
-  return blocks.map((b, i) => wrap
-    ? `<div class="blk" data-i="${i}">${blockHtml(b, urls)}</div>`
-    : blockHtml(b, urls)).join("");
+/** Top-level blocks and table cells carry their place in data-i (see compare.js) so the diff view can mark them. */
+export function blocksHtml(blocks, urls = [], at) {
+  return blocks.map((b, i) => at === undefined
+    ? `<div class="blk" data-i="${i}">${blockHtml(b, urls, i)}</div>`
+    : blockHtml(b, urls, `${at}.${i}`)).join("");
 }

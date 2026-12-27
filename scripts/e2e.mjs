@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import puppeteer from "puppeteer-core";
 import { parse, validateHwpx } from "kordoc";
 import { unzipSync, strFromU8 } from "fflate";
+import { compareBlocks } from "../src/compare.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dist = path.join(root, "dist");
@@ -54,6 +55,26 @@ const cdp = await page.createCDPSession();
 
 let failures = 0;
 const check = (ok, msg) => { console.log(`${ok ? "  ok  " : "  FAIL"} ${msg}`); if (!ok) failures++; };
+
+// Differences in a table are found cell by cell: "0.2.1" is row 2, column 1 of the table that is block 0
+{
+  const table = (rows) => ({ type: "table", table: { rows: rows.length, cols: rows[0].length, cells: rows.map((r) => r.map((c) => (typeof c === "string" ? { text: c } : { text: "", blocks: c }))) } });
+  const p = (text) => ({ type: "paragraph", text });
+  const old = [["구분", "수량", "금액"], ["사과", "10", "1,000"], ["배", "20", "2,000"]];
+  const now = (r, c, t) => old.map((row, i) => row.map((x, j) => (i === r && j === c ? t : x)));
+  const cases = {
+    "one value": [[p("앞"), table(old)], [p("앞"), table(now(2, 1, "25"))], "modified 1.2.1 1.2.1"],
+    "another value": [[table(old)], [table(now(2, 2, "9,999"))], "modified 0.2.2 0.2.2"],
+    "emptied cell": [[table(old)], [table(now(1, 1, ""))], "removed 0.1.1 null"],
+    "table in a cell": [[table([["가", [p("설명"), table(old)]]])], [table([["가", [p("설명"), table(now(1, 0, "감"))]]])], "modified 0.0.1.1.1.0 0.0.1.1.1.0"],
+    "new row": [[table(old)], [table([...old, ["감", "5", "500"]])], "added null 0.3.0, added null 0.3.1, added null 0.3.2"],
+    "new table": [[p("앞"), p("뒤")], [p("앞"), table(old), p("뒤")], "added null 1"],
+  };
+  for (const [name, [a, b, want]] of Object.entries(cases)) {
+    const got = compareBlocks(a, b).pairs.filter((d) => d.type !== "unchanged").map((d) => `${d.type} ${d.a} ${d.b}`).join(", ");
+    check(got === want, `compare tables, ${name}: ${got}`);
+  }
+}
 
 await page.goto(url);
 await page.waitForFunction(() => document.getElementById("ver").textContent.includes("kordoc"), { timeout: 60000 });
@@ -139,6 +160,13 @@ for (const sample of samples) {
     const partBold = await page.$$eval("strong", (ss) => ss.some((s) => s.closest(".blk") && s.closest(".blk").innerText.trim().length > s.innerText.length + 5));
     const changed = /달라짐 0/.test(stats);
     check(partBold && changed, `docx original keeps run-level bold (${partBold}), compare has no changed blocks (${changed})`);
+  }
+  if (sample === "pictures.hwpx") {
+    // the cell is marked, not the table around it, and "next" brings it into view
+    const marked = await page.$$eval("#paneL :is(.removed, .added, .modified)", (es) => es.map((e) => e.tagName).join());
+    await page.click("#next");
+    const seen = await page.$eval("#paneL .focus", (e) => { const r = e.getBoundingClientRect(), p = e.closest("article").getBoundingClientRect(); return /^T[DH]$/.test(e.tagName) && r.top >= p.top && r.top < p.bottom; }).catch(() => false);
+    check(/^T[DH]$/.test(marked) && seen, `compare marks ${marked || "nothing"}, next difference in view (${seen})`);
   }
   if (shots) await page.screenshot({ path: path.join(out, `${sample}-compare.png`) });
 

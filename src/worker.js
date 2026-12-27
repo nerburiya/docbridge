@@ -3,10 +3,11 @@
 //             | { id, cmd: "hwp", doc, bytes, warnings }: finish the HWP tab with the file pages-worker.js made
 // Messages out: { id, ok: true, result } | { id, ok: false, error }
 
-import { parse, convertToHwpx, markdownToHwpx, diffBlocks, VERSION } from "kordoc";
+import { parse, convertToHwpx, markdownToHwpx, VERSION } from "kordoc";
 import { blocksToDocx } from "./convert/docx-writer.js";
 import { docxToHwpx, applyDocxRuns } from "./convert/docx-to-hwpx.js";
-import { hwpxToDocx, plainGlyphs } from "./convert/hwpx-to-docx.js";
+import { hwpxToDocx } from "./convert/hwpx-to-docx.js";
+import { compareBlocks } from "./compare.js";
 
 const MIME = {
   hwp: "application/x-hwp",
@@ -137,51 +138,10 @@ async function addHwp({ doc, bytes, warnings }) {
   return tab;
 }
 
-// Compare text, line by line. Formats store the same content differently: lists
-// are list items in DOCX but "- " / "1. " paragraphs from kordoc's HWPX writer,
-// and kordoc reads nested tables in HWP/HWPX but only their text in DOCX. So every block becomes its text lines (table cells
-// in reading order, list markers dropped), each remembering the top-level block
-// it came from, and the line pairs are mapped back to block indices for the view.
-const MARKER = /^\s*([-*•·▪◦○●■□※\ue000-\uf8ff]|\d+[.)]|[가-하][.)]|[①-⑳])\s+/;
-function lines(blocks, top, out = []) {
-  const put = (t, i) => {
-    t = plainGlyphs(t || "").replace(/\\\$/g, "$").replace(/<\/?su[bp]>/g, "").replace(MARKER, "").trim(); // kordoc writes <sup> from HWP 5 only
-    if (t) out.push({ e: { type: "paragraph", text: t }, i });
-  };
-  blocks.forEach((b, k) => {
-    const i = top ?? k;
-    if (b.type === "table" && b.table) {
-      for (const row of b.table.cells) for (const c of row) {
-        if (c.blocks?.length) lines(c.blocks, i, out);
-        else for (const t of (c.text || "").split("\n")) put(t, i);
-      }
-    } else if (b.footnoteText) {
-      // From HWPX kordoc writes "1)" into the text and in front of each note; from DOCX neither
-      let text = b.text || "";
-      const notes = b.footnoteText.split(/;\s+(?=\d+\))/).map((t) => t.replace(/^(\d+\))\s*/, (_, mark) => { text = text.replace(mark, ""); return ""; }));
-      for (const t of text.split("\n")) put(t, i);
-      put(notes.join(" "), i);
-    } else if (b.type === "image") out.push({ e: { type: "image", text: "" }, i });
-    else for (const t of (b.text || "").split("\n")) put(t, i);
-    if (b.children) lines(b.children, i, out);
-  });
-  return out;
-}
-
 function diff(aKey, bKey) {
   const a = current?.tabs.get(aKey), b = current?.tabs.get(bKey);
   if (!a?.blocks || !b?.blocks) throw new Error("비교할 수 없는 탭입니다");
-  const la = lines(a.blocks), lb = lines(b.blocks);
-  const res = diffBlocks(la.map((x) => x.e), lb.map((x) => x.e));
-  const ia = new Map(la.map((x) => [x.e, x.i])), ib = new Map(lb.map((x) => [x.e, x.i]));
-  const pairs = [];
-  for (const d of res.diffs) {
-    const p = { type: d.type, a: d.before ? ia.get(d.before) ?? null : null, b: d.after ? ib.get(d.after) ?? null : null, similarity: d.similarity };
-    const last = pairs[pairs.length - 1];
-    if (last && last.type === p.type && last.a === p.a && last.b === p.b) continue; // several lines of one block
-    pairs.push(p);
-  }
-  return { stats: res.stats, pairs };
+  return compareBlocks(a.blocks, b.blocks);
 }
 
 self.onmessage = async (ev) => {
