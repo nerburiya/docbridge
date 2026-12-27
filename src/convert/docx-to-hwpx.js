@@ -1100,8 +1100,27 @@ function writeCtrl(r, head, w) {
   return `<${tag} number="${number}" suffixChar="41" instId="${3000000 + number * 2 + (end ? 1 : 0)}">${subList(writeBlocks(blocks, head, w))}</${tag}>`;
 }
 
+// Hangul draws the invisible parts of an emoji (variation selector, joiner, skin colour) as boxes over the next letter
+export const plainEmoji = (s) => s.replace(/[\ufe0e\ufe0f\u{1f3fb}-\u{1f3ff}]|\u200d(?=\p{Extended_Pictographic})/gu, "");
+
+// Keycaps such as 6️⃣ are a digit and a frame. Hangul joins them only within one run and in this font.
+function joinKeycaps(runs) {
+  const out = [];
+  for (const r of runs) {
+    let text = plainEmoji(r.text || "");
+    const last = out.at(-1);
+    if (text[0] === "\u20e3" && /[0-9#*]$/.test(last?.text || "")) {
+      text = last.text.slice(-1) + text;
+      last.text = last.text.slice(0, -1);
+    }
+    if (!text.includes("\u20e3")) out.push({ ...r, text });
+    else for (const t of text.split(/([0-9#*]\u20e3)/)) if (t) out.push({ ...r, text: t, props: t[1] === "\u20e3" ? { ...r.props, fontH: "Segoe UI Emoji", fontL: "Segoe UI Emoji" } : r.props });
+  }
+  return out;
+}
+
 function writeRuns(para, head, w) {
-  const runs = para.runs.length ? para.runs : [{ props: para.empty.props, text: "" }];
+  const runs = para.runs.length ? joinKeycaps(para.runs) : [{ props: para.empty.props, text: "" }];
   return runs.map((r) => {
     if (r.img) return `<hp:run charPrIDRef="${head.char(r.props)}">${head.pics.write(r.img, w, head)}<hp:t></hp:t></hp:run>`;
     if (r.field || r.noteMark || r.note) return `<hp:run charPrIDRef="${head.char(r.props)}"><hp:ctrl>${writeCtrl(r, head, w)}</hp:ctrl><hp:t></hp:t></hp:run>`;

@@ -106,6 +106,18 @@ const check = (ok, msg) => { console.log(`${ok ? "  ok  " : "  FAIL"} ${msg}`); 
   }
 }
 
+// Emoji: no invisible parts Hangul would draw as boxes, and 6️⃣ in one run and one font even if Word split it
+{
+  const r = (t) => `<w:r><w:t xml:space="preserve">${t}</w:t></w:r>`;
+  const { data } = await docxToHwpx(zipSync({ "word/document.xml": strToU8(`<w:document><w:body><w:p>${r("첫 문단")}</w:p><w:p>${r("가 6")}${r("\ufe0f\u20e3 나 7\ufe0f\u20e3")}${r("⚠\ufe0f 👍🏽 👩\u200d💻")}</w:p></w:body></w:document>`) }));
+  const z = unzipSync(data), head = strFromU8(z["Contents/header.xml"]);
+  const runs = [...strFromU8(z["Contents/section0.xml"]).matchAll(/<hp:run charPrIDRef="(\d+)"><hp:t>([^<]*)/g)];
+  const emoji = /<hh:font id="(\d+)" face="Segoe UI Emoji"/.exec(head)?.[1];
+  const caps = runs.filter((m) => m[2].includes("\u20e3")).every((m) => new RegExp(`<hh:charPr id="${m[1]}"[^>]*><hh:fontRef hangul="${emoji}" latin="${emoji}"`).test(head));
+  const got = runs.map((m) => m[2]).join("|");
+  check(got === "가 |6\u20e3| 나 |7\u20e3|⚠ 👍 👩💻" && emoji && caps, `emoji for Hangul: ${got}`);
+}
+
 await page.goto(url);
 await page.waitForFunction(() => document.getElementById("ver").textContent.includes("kordoc"), { timeout: 60000 });
 

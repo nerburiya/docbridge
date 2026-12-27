@@ -1,5 +1,6 @@
 import { diffBlocks } from "kordoc";
 import { plainGlyphs } from "./convert/hwpx-to-docx.js";
+import { plainEmoji } from "./convert/docx-to-hwpx.js";
 
 // Compare text, line by line. Formats store the same content differently: lists
 // are list items in DOCX but "- " / "1. " paragraphs from kordoc's HWPX writer,
@@ -14,7 +15,7 @@ const MARKER = /^\s*(?:[•●■□]\s+(?=\d+[.)]))?([-*•·▪◦○●■□
 const LINK = /\[((?:[^[\]]|\[[^[\]]*\])*)\]\((\S*?)\)/g;
 function lines(blocks, names, at, out = []) {
   const put = (t, i) => {
-    t = plainGlyphs(t || "").replace(/\\\$/g, "$").replace(/<\/?(su[bp]|u)>/g, "").replace(LINK, (all, text, to) => (to[0] === "#" || text.includes(to.replace(/^mailto:/, "")) ? text : all)).replace(MARKER, "").trim(); // kordoc writes <sup> from HWP 5 only
+    t = plainEmoji(plainGlyphs(t || "")).replace(/\\\$/g, "$").replace(/<\/?(su[bp]|u)>/g, "").replace(LINK, (all, text, to) => (to[0] === "#" || text.includes(to.replace(/^mailto:/, "")) ? text : all)).replace(MARKER, "").trim(); // kordoc writes <sup> from HWP 5 only
     if (t) out.push({ e: { type: "paragraph", text: t }, i });
   };
   blocks.forEach((b, k) => {
