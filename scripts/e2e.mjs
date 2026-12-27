@@ -123,6 +123,12 @@ await page.waitForFunction(() => document.getElementById("ver").textContent.incl
 
 const samples = (await readdir(path.join(root, "samples"))).filter((f) => /\.(hwpx?|docx)$/.test(f));
 let pageView = false;
+{ // the first screen: its button opens the file chooser, and nothing about a document shows yet
+  const [chooser] = await Promise.all([page.waitForFileChooser({ timeout: 5000 }).catch(() => null), page.click(".pick")]);
+  const early = await page.$$eval(".when-doc", (els) => els.filter((el) => el.offsetParent).length);
+  check(chooser && !early, `first screen: file chooser (${!!chooser}), ${early} document controls`);
+  await chooser?.cancel();
+}
 for (const sample of samples) {
   console.log(`\n${sample}`);
   const dl = path.join(out, sample.replace(/\W+/g, "_"));

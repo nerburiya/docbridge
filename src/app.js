@@ -188,6 +188,7 @@ async function openFile(name, buffer) {
   } finally { busy(false); }
 }
 
+for (const b of document.querySelectorAll("[data-pick]")) b.addEventListener("click", () => $(b.dataset.pick).click());
 $("file").addEventListener("change", async (e) => {
   const f = e.target.files?.[0];
   if (f) await openFile(f.name, await f.arrayBuffer());
@@ -216,7 +217,7 @@ function buildTabs() {
 function showSingle() {
   releaseUrls();
   const tab = tabByKey(state.active);
-  for (const b of $("tabs").children) b.classList.toggle("on", b.dataset.key === state.active);
+  for (const b of $("tabs").children) b.setAttribute("aria-selected", b.classList.toggle("on", b.dataset.key === state.active));
   const bits = [];
   if (tab.original) bits.push("원본 파일을 읽은 결과");
   else if (tab.key !== "md" && !tab.pending) bits.push("변환한 파일을 다시 읽은 결과");
