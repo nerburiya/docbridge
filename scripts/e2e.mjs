@@ -362,7 +362,9 @@ for (const sample of samples) {
     let file = path.join(dl, "sections.hwp"), want = "달라짐 0 왼쪽만 0 오른쪽만 0", cells = "";
     if (sample === "tables.docx") {
       const z = unzipSync(await readFile(path.join(root, "samples", sample)));
-      z["word/document.xml"] = strToU8(strFromU8(z["word/document.xml"]).replace(">2-3<", ">바뀐 값<"));
+      z["word/document.xml"] = strToU8(strFromU8(z["word/document.xml"]).replace(">2-3<", ">바뀐 값<")
+        // a look that only laying the pages over each other shows, and without any font: a cell turned black, thick lines gone
+        .replace('w:fill="D0F0D0"', 'w:fill="000000"').replace(/w:val="single" w:sz="18"/g, 'w:val="nil"'));
       file = path.join(out, "수정본.docx"); want = "달라짐 1 왼쪽만 0 오른쪽만 0"; cells = "2-3|바뀐 값";
       await writeFile(file, zipSync(z));
     }
@@ -382,7 +384,7 @@ for (const sample of samples) {
       check(seen, "next difference: the changed place is in view on both sides");
     }
     const got = await page.evaluate(() => ({ stats: document.getElementById("stats").innerText.replace(/\s+/g, " "), right: document.getElementById("right").selectedOptions[0].text, cells: [...document.querySelectorAll(".paper .modified")].map((e) => e.innerText.trim()).join("|") }));
-    if (sample === "tables.docx") { // the changed cell shows in both colours, and the next difference finds its page; none with itself
+    if (sample === "tables.docx") { // lines gone on the right are red, the cell black there is blue, and the next difference finds its page; none with itself
       const next = async () => {
         await page.$eval("#toast", (t) => { t.hidden = true; });
         await page.waitForFunction(() => document.querySelector(".over") && !document.getElementById("next").disabled, { timeout: 60000 });
@@ -402,7 +404,7 @@ for (const sample of samples) {
       if (shots) await page.screenshot({ path: path.join(out, "tables-over.png") });
       await page.select("#right", "original");
       const alike = await next();
-      check(!differs && ink.red > 5 && ink.blue > 5 && ink.black > 50 && alike.includes("없습니다"), `over each other: changed cell ${JSON.stringify(ink)}, with itself "${alike}"`);
+      check(!differs && ink.red > 300 && ink.blue > 300 && ink.black > 50 && alike.includes("없습니다"), `over each other: changed look ${JSON.stringify(ink)}, with itself "${alike}"`);
     }
     check(got.stats.includes(want) && got.right === path.basename(file) && got.cells === cells, `compare with ${got.right}: ${got.stats}, marked "${got.cells}"`);
   }
