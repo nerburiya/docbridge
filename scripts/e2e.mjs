@@ -247,6 +247,24 @@ for (const sample of samples) {
   }
   if (shots) await page.screenshot({ path: path.join(out, `${sample}-compare.png`) });
 
+  // The same two as pages; the DOCX by way of HWPX. Then back to the marked differences
+  {
+    await page.click("#cmp-pages");
+    const drawn = await page.waitForFunction(() => /왼쪽 \d+쪽, 오른쪽 \d+쪽/.test(document.getElementById("cmpnote").textContent) && ["paneL", "paneR"].every((p) => document.querySelector(`#${p} > img`)?.naturalWidth), { timeout: 60000 }).then(() => true, () => false);
+    const note = await page.$eval("#cmpnote", (n) => n.textContent);
+    const synced = await page.evaluate(async () => {
+      const [l, r] = [document.getElementById("paneL"), document.getElementById("paneR")];
+      if (l.children.length < 2 || r.children.length < 2) return true;
+      l.scrollTop = l.children[1].offsetTop;
+      await new Promise((ok) => setTimeout(ok, 200));
+      return Math.abs(r.scrollTop - Math.min(r.children[1].offsetTop, r.scrollHeight - r.clientHeight)) < 3;
+    });
+    check(drawn && synced && note.includes("Word와 조금") === !sample.endsWith(".hwp") && await page.$eval("#next", (b) => !b.offsetParent), `compare as pages: ${note}, scrolled together (${synced})`);
+    if (shots) await page.screenshot({ path: path.join(out, `${sample}-compare-pages.png`) });
+    await page.click("#cmp-blocks");
+    await page.waitForFunction(() => document.querySelectorAll("#stats .chip").length === 4 && !document.querySelector("#compare .pages"), { timeout: 30000 });
+  }
+
   // The HWP file says the same as the HWPX file it was made from
   check(tabs.some((t) => t.key === "hwp") !== sample.endsWith(".hwp"), "HWP tab for everything but HWP files");
   if (!sample.endsWith(".hwp")) {
@@ -589,9 +607,11 @@ check(await page.$eval("#file", (i) => i.accept) === ".hwp,.hwpx,.docx" && await
 // HWPX pictures: the size on the page counts, not what is left in curSz; borders come along, in the text and floating
 {
   const zip = unzipSync(await readFile(path.join(root, "samples", "pictures.hwpx")));
+  let made;
   const drawn = async (edit) => {
     const name = "Contents/section0.xml";
     const { data: bytes } = await hwpxToDocx(zipSync({ ...zip, [name]: strToU8(edit(strFromU8(zip[name]))) }));
+    made = bytes;
     return strFromU8(unzipSync(bytes)["word/document.xml"]);
   };
   const sizes = (xml) => [...xml.matchAll(/<wp:extent cx="(\d+)" cy="(\d+)"/g)].map((m) => m[1] + "x" + m[2]).join();
@@ -599,6 +619,8 @@ check(await page.$eval("#file", (i) => i.accept) === ".hwp,.hwpx,.docx" && await
   const line = '<hp:lineShape color="#1010B5" width="85" style="SOLID"/>';
   const odd = await drawn((x) => x.replace(/<hp:curSz [^>]*>/g, '<hp:curSz width="99999" height="88888"/>').replace(/<hp:imgRect>/g, line + "<hp:imgRect>"));
   const over = await drawn((x) => x.replace(/textWrap="\w+"/g, 'textWrap="BEHIND_TEXT"').replace(/treatAsChar="1"/g, 'treatAsChar="0"').replace(/<hp:imgRect>/g, line + "<hp:imgRect>"));
+  const back = strFromU8(unzipSync((await docxToHwpx(made)).data)["Contents/section0.xml"]);
+  check((back.match(/<hp:pic (?:(?!<\/hp:pic>)[\s\S])*?<hp:lineShape color="#1010B5" width="85"/g) || []).length === 10, "picture borders come back from DOCX");
   const borders = (xml) => (xml.match(/<a:ln w="10795">[\s\S]*?1010B5/g) || []).length;
   check(sizes(plain) && sizes(odd) === sizes(plain), `pictures keep their size on the page: ${sizes(odd)}`);
   check(borders(odd) === 10 && borders(over) === 10 && over.includes("<wp:anchor") && !borders(plain), `picture borders: ${borders(odd)} in the text, ${borders(over)} behind it`);

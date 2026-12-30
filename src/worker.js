@@ -1,6 +1,7 @@
 // All document work runs here, off the UI thread.
 // Messages in:  { id, cmd: "open", name, bytes } | { id, cmd: "diff", a, b }
 //             | { id, cmd: "other", doc, name, bytes }: a second file to compare with
+//             | { id, cmd: "pages", key }: a DOCX tab as HWPX, whose pages can be drawn
 //             | { id, cmd: "hwp", doc, bytes, warnings }: finish the HWP tab with the file pages-worker.js made
 // Messages out: { id, ok: true, result } | { id, ok: false, error }
 
@@ -123,7 +124,7 @@ async function open(id, name, bytes) {
 async function addOther({ doc, name, bytes }) {
   const r = await reread(new Uint8Array(bytes));
   if (current?.id !== doc) throw new Error("다른 문서를 열었습니다");
-  const tab = { key: "other", label: name, blocks: r.blocks };
+  const tab = { key: "other", label: name, ext: r.fileType, bytes: new Uint8Array(bytes), blocks: r.blocks };
   current.tabs.set("other", tab);
   return tab;
 }
@@ -155,6 +156,15 @@ async function look({ data, mimeType }) {
   return { grid, ratio };
 }
 
+// Made from the DOCX file itself, so the pages show what is in it and not what it was made from
+const drawable = new WeakMap(); // tab -> HWPX bytes
+async function pagesOf(key) {
+  const tab = current?.tabs.get(key);
+  if (tab?.ext !== "docx" || !tab.bytes) throw new Error("이 형식은 쪽 모양을 그릴 수 없습니다");
+  if (!drawable.has(tab)) drawable.set(tab, (await docxToHwpx(tab.bytes)).data);
+  return drawable.get(tab);
+}
+
 function diff(aKey, bKey) {
   const a = current?.tabs.get(aKey), b = current?.tabs.get(bKey);
   if (!a?.blocks || !b?.blocks) throw new Error("비교할 수 없는 탭입니다");
@@ -168,6 +178,7 @@ self.onmessage = async (ev) => {
     if (cmd === "open") result = await open(id, ev.data.name, new Uint8Array(ev.data.bytes));
     else if (cmd === "diff") result = await diff(ev.data.a, ev.data.b);
     else if (cmd === "other") result = await addOther(ev.data);
+    else if (cmd === "pages") result = await pagesOf(ev.data.key);
     else if (cmd === "hwp") result = await addHwp(ev.data);
     else throw new Error("unknown command " + cmd);
     self.postMessage({ id, ok: true, result });

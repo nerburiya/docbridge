@@ -491,7 +491,9 @@ function readParts(el, up, size, out, more) {
     if (pic) {
       const fill = kid(k, "pic:blipFill"), src = kid(fill, "a:srcRect");
       const crop = ["l", "t", "r", "b"].map((s) => Math.max(0, (num(src, s) || 0) / 100000));
-      more.add(kid(fill, "a:blip")?.attrs["r:embed"], { ...upright, crop: crop.some(Boolean) && crop[0] + crop[2] < 1 && crop[1] + crop[3] < 1 ? crop : undefined });
+      const ln = kid(spPr, "a:ln"), line = kid(ln, "a:noFill") ? undefined : drawColor(kid(ln, "a:solidFill"), ctx.theme);
+      const border = line && { line, lineW: (num(ln, "w") || 9525) / HU_EMU, dash: LINE_DASH[val(kid(ln, "a:prstDash"), "val")] || "SOLID" };
+      more.add(kid(fill, "a:blip")?.attrs["r:embed"], { ...upright, ...border, crop: crop.some(Boolean) && crop[0] + crop[2] < 1 && crop[1] + crop[3] < 1 ? crop : undefined });
       continue;
     }
     const look = readBox(k, ctx), prst = kid(spPr, "a:prstGeom"), name = prst?.attrs.prst;
@@ -1132,9 +1134,9 @@ class Pictures {
   // One shape or picture; place is empty inside a group
   part(p, attrs, place, head) {
     const [w, h] = (p.box || [p.w, p.h]).map(Math.round), box = frame(p);
+    const arrow = (on) => (on ? "ARROW" : "NORMAL");
+    const line = `<hp:lineShape color="${p.line || "#000000"}" width="${p.line ? Math.round(p.lineW) : 0}" style="${p.line ? p.dash : "NONE"}" endCap="FLAT" headStyle="${arrow(p.head)}" tailStyle="${arrow(p.tail)}" headfill="1" tailfill="1" headSz="SMALL_SMALL" tailSz="SMALL_SMALL" outlineStyle="NORMAL" alpha="0"/>`;
     if (!p.file) {
-      const arrow = (on) => (on ? "ARROW" : "NORMAL");
-      const line = `<hp:lineShape color="${p.line || "#000000"}" width="${p.line ? Math.round(p.lineW) : 0}" style="${p.line ? p.dash : "NONE"}" endCap="FLAT" headStyle="${arrow(p.head)}" tailStyle="${arrow(p.tail)}" headfill="1" tailfill="1" headSz="SMALL_SMALL" tailSz="SMALL_SMALL" outlineStyle="NORMAL" alpha="0"/>`;
       const shadow = '<hp:shadow type="NONE" color="#000000" offsetX="0" offsetY="0" alpha="0"/>';
       const pt = (name, [x, y]) => `<hc:${name} x="${Math.round(x)}" y="${Math.round(y)}"/>`;
       if (p.pts?.length === 2) return `<hp:line ${attrs} isReverseHV="0">${box}${line}${shadow}${pt("startPt", p.pts[0])}${pt("endPt", p.pts[1])}${place}</hp:line>`;
@@ -1154,7 +1156,7 @@ class Pictures {
     const { id, px } = this.items.get(p.file), [l, t, r, b] = p.crop || [0, 0, 0, 0];
     // The clip counts in the picture's own size, 75 to a pixel: HWPX files get away with other units, HWP files do not
     const [fw, fh] = px?.[0] && px[1] ? px.map((v) => v * 75) : [Math.round(w / (1 - l - r)), Math.round(h / (1 - t - b))];
-    return `<hp:pic ${attrs} reverse="0">${box}`
+    return `<hp:pic ${attrs} reverse="0">${box}${p.line ? line : ""}`
       + `<hp:imgRect><hc:pt0 x="0" y="0"/><hc:pt1 x="${w}" y="0"/><hc:pt2 x="${w}" y="${h}"/><hc:pt3 x="0" y="${h}"/></hp:imgRect>`
       + `<hp:imgClip left="${Math.round(fw * l)}" right="${Math.round(fw * (1 - r))}" top="${Math.round(fh * t)}" bottom="${Math.round(fh * (1 - b))}"/>`
       + `<hp:inMargin left="0" right="0" top="0" bottom="0"/><hp:imgDim dimwidth="${fw}" dimheight="${fh}"/>`

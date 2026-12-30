@@ -1,7 +1,7 @@
 import { blocksHtml } from "./render/blocks-html.js";
 
 const $ = (id) => document.getElementById(id);
-const state = { doc: null, active: "original", mode: "single", view: "pages", urls: [], diff: null, diffCursor: -1, editing: null, dirty: false };
+const state = { doc: null, active: "original", mode: "single", view: "pages", compareView: "blocks", urls: [], diff: null, diffCursor: -1, editing: null, dirty: false };
 
 // ---- worker RPC -------------------------------------------------------------
 function connect(file) {
@@ -52,28 +52,43 @@ function renderInto(el, tab) {
 const hasPages = (tab) => /^hwpx?$/.test(tab.ext) && !!tab.bytes;
 let pagesWorker = null; // started on first use
 let pagesRun = 0;       // a newer view makes older answers void
-let pagesSeen = null;
+let pagesSeen = [];
 let opened = null;      // the pages on screen: { tab, worker, imgs, lay }
 // WASM may be broken after an error, and a failed download is worth another try
 function dropPagesWorker(w) { if (pagesWorker === w) pagesWorker = null; w.stop(); }
-function stopPages() { pagesRun++; pagesSeen?.disconnect(); pagesSeen = null; opened = null; }
+function stopPages() { pagesRun++; pagesSeen.forEach((o) => o.disconnect()); pagesSeen = []; opened = null; }
 
 async function showPages(el, tab) {
-  const run = pagesRun;
-  const mine = pagesWorker ??= connect("./pages-worker.js");
-  const fail = (e) => {
-    dropPagesWorker(mine);
-    if (run !== pagesRun) return;
+  const drawn = await drawPages(el, () => tab.bytes, "구조", (e) => {
     if (state.editing) setEditing(false);
     state.view = "blocks"; // the structure needs no download
     showSingle();
     toast(`쪽 모양을 그리지 못해 구조로 보여 줍니다: ${e.message}`);
+  });
+  if (!drawn) return;
+  $("tabnote").textContent += ` · ${drawn.imgs.length}쪽`;
+  opened = { tab, ...drawn };
+  $("edit").disabled = false;
+}
+
+// The pages of a file into an element, or undefined if that failed or something else is shown meanwhile.
+// right: beside another document that stays open
+async function drawPages(el, getBytes, meanwhile, onFail, right = false) {
+  const run = pagesRun;
+  const mine = pagesWorker ??= connect("./pages-worker.js");
+  const fail = (e) => {
+    if (run !== pagesRun) return; // about pages no longer wanted; the worker may serve others by now
+    dropPagesWorker(mine);
+    onFail(e);
   };
-  el.innerHTML = `<p class="muted">쪽 모양을 준비하는 중… 처음 한 번은 약 12MB를 내려받습니다. 기다리는 동안 "구조"로 볼 수 있습니다.</p>`;
+  el.innerHTML = `<p class="muted">쪽 모양을 준비하는 중… 처음 한 번은 약 12MB를 내려받습니다. 기다리는 동안 "${meanwhile}"${meanwhile === "구조" ? "로" : "으로"} 볼 수 있습니다.</p>`;
   let pages;
-  try { pages = await mine.call("open", { bytes: tab.bytes }); } catch (e) { return fail(e); }
+  try {
+    const bytes = await getBytes();
+    if (run !== pagesRun) return;
+    pages = await mine.call("open", { bytes, right });
+  } catch (e) { return fail(e); }
   if (run !== pagesRun) return;
-  $("tabnote").textContent += ` · ${pages.length}쪽`;
   el.innerHTML = "";
   el.scrollTop = 0;
   // As pictures: nothing inside a document's SVG can run or load
@@ -84,16 +99,17 @@ async function showPages(el, tab) {
     if (!img || img.dataset.drawn) return;
     img.dataset.drawn = "1";
     try {
-      const svg = await mine.call("page", { i });
+      const svg = await mine.call("page", { i, right });
       if (run !== pagesRun) return;
       const u = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
       state.urls.push(u);
       img.src = u;
     } catch (e) { fail(e); }
   };
-  pagesSeen = new IntersectionObserver((es) => {
+  const seen = new IntersectionObserver((es) => {
     for (const e of es) if (e.isIntersecting) { const i = imgs.indexOf(e.target); draw(i); draw(i + 1); }
   });
+  pagesSeen.push(seen);
   // Again after a change to the document: old pictures stay until the new ones are drawn
   const lay = (sizes) => {
     while (imgs.length > sizes.length) imgs.pop().remove();
@@ -102,12 +118,11 @@ async function showPages(el, tab) {
       const img = imgs[i];
       img.width = Math.round(p.width); img.height = Math.round(p.height);
       delete img.dataset.drawn;
-      pagesSeen.unobserve(img); pagesSeen.observe(img); // reports the visible ones once more
+      seen.unobserve(img); seen.observe(img); // reports the visible ones once more
     });
   };
   lay(pages);
-  opened = { tab, worker: mine, imgs, lay };
-  $("edit").disabled = false;
+  return { worker: mine, imgs, lay };
 }
 
 for (const view of ["blocks", "pages"]) $(`view-${view}`).addEventListener("click", () => { state.view = view; showSingle(); });
@@ -431,16 +446,49 @@ function placeIn(pane, at) {
   return null;
 }
 
+// Both documents as pages. A DOCX is drawn by way of HWPX, made from that very file
+async function comparePages(a, b) {
+  const bytes = (tab) => (hasPages(tab) ? tab.bytes : tab.original && tab.ext === "docx" ? printable(tab)?.bytes : null) ?? call("pages", { key: tab.key });
+  const fail = (e) => {
+    state.compareView = "blocks";
+    showCompare();
+    toast(`쪽 모양을 그리지 못해 내용으로 보여 줍니다: ${e.message}`);
+  };
+  const run = pagesRun, counts = [];
+  $("paneR").innerHTML = "";
+  for (const [el, tab, right] of [["paneL", a, false], ["paneR", b, true]]) { // the first one closes what was open
+    const drawn = await drawPages($(el), () => bytes(tab), "내용", fail, right);
+    if (!drawn || run !== pagesRun) return;
+    counts.push(`${drawn.imgs.length}쪽`);
+  }
+  $("cmpnote").textContent = [
+    `왼쪽 ${counts[0]}, 오른쪽 ${counts[1]}`,
+    [a, b].some((t) => t.ext === "docx") && "DOCX는 HWPX로 바꾼 모양이라 쪽 나눔이 Word와 조금 다를 수 있습니다",
+    "차이 표시는 \"내용\"에서 보세요",
+  ].filter(Boolean).join(" · ");
+}
+for (const view of ["blocks", "pages"]) $(`cmp-${view}`).addEventListener("click", () => { state.compareView = view; showCompare(); });
+
 async function showCompare() {
   releaseUrls();
-  const a = $("left").value, b = $("right").value;
-  renderInto($("paneL"), tabByKey(a));
-  renderInto($("paneR"), tabByKey(b));
+  const a = $("left").value, b = $("right").value, run = pagesRun, pages = state.compareView === "pages" && !!a && !!b;
+  $("cmp-blocks").classList.toggle("on", !pages);
+  $("cmp-pages").classList.toggle("on", pages);
+  $("next").hidden = $("legend").hidden = pages;
+  $("cmpnote").hidden = !pages;
+  $("cmpnote").textContent = "";
+  for (const el of ["paneL", "paneR"]) { $(el).classList.toggle("pages", pages); $(el).scrollTop = 0; }
+  if (pages) comparePages(tabByKey(a), tabByKey(b));
+  else {
+    renderInto($("paneL"), tabByKey(a));
+    renderInto($("paneR"), tabByKey(b));
+  }
   $("stats").innerHTML = "";
   state.diff = null; state.diffCursor = -1;
   if (!a || !b) return;
   try {
     const d = await call("diff", { a, b });
+    if (run !== pagesRun) return; // another choice meanwhile
     state.diff = d;
     const s = d.stats;
     $("stats").innerHTML =
@@ -448,7 +496,7 @@ async function showCompare() {
       `<span class="chip modified">달라짐 ${s.modified}</span>` +
       `<span class="chip removed">왼쪽만 ${s.removed}</span>` +
       `<span class="chip added">오른쪽만 ${s.added}</span>`;
-    for (const p of d.pairs) {
+    if (!pages) for (const p of d.pairs) {
       if (p.type === "unchanged") continue;
       placeIn("paneL", p.a)?.classList.add(p.type);
       placeIn("paneR", p.b)?.classList.add(p.type);
@@ -476,15 +524,22 @@ $("next").addEventListener("click", () => {
   }
 });
 
-// Scroll the two panes together, proportionally
+// Scroll the two panes together: page by page, or proportionally
+function follow(f, t) {
+  const from = f.querySelectorAll(":scope > img"), to = t.querySelectorAll(":scope > img");
+  if (!f.classList.contains("pages") || !from.length || !to.length) {
+    const ratio = f.scrollTop / Math.max(1, f.scrollHeight - f.clientHeight);
+    return ratio * (t.scrollHeight - t.clientHeight);
+  }
+  const i = Math.max(0, [...from].findLastIndex((p) => p.offsetTop <= f.scrollTop)), page = to[Math.min(i, to.length - 1)];
+  return page.offsetTop + ((f.scrollTop - from[i].offsetTop) / from[i].offsetHeight) * page.offsetHeight;
+}
 let syncing = false;
 for (const [from, to] of [["paneL", "paneR"], ["paneR", "paneL"]]) {
   $(from).addEventListener("scroll", () => {
     if (syncing) return;
     syncing = true;
-    const f = $(from), t = $(to);
-    const ratio = f.scrollTop / Math.max(1, f.scrollHeight - f.clientHeight);
-    t.scrollTop = ratio * (t.scrollHeight - t.clientHeight);
+    $(to).scrollTop = follow($(from), $(to));
     requestAnimationFrame(() => (syncing = false));
   });
 }

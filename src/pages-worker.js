@@ -2,6 +2,7 @@
 // the user asks for one of the two, because the WASM is about 12 MB to download.
 //   {id, cmd:"open", bytes} -> [{width, height}, …] in px, one per page
 //   {id, cmd:"page", i}     -> SVG text of page i of the open document
+//   Both take right: true for a second document beside it, which is only looked at; opening the first closes it
 //   {id, cmd:"hwp", bytes}  -> {bytes, warnings}: the HWPX file as HWP 5; the open document stays
 // Changing the open document (its bytes in the page stay as they were):
 //   {id, cmd:"hit", i, x, y}        -> {at, text} of the paragraph there, or null for headers, footers and notes
@@ -22,13 +23,14 @@ globalThis.measureTextWidth = (f, text) => {
 const ready = init({ module_or_path: new URL("./rhwp_bg.wasm", import.meta.url) });
 ready.catch(() => {}); // reported by the open that waits for it
 let doc = null;
+let beside = null;
 let undo = []; // snapshots, the latest last
 let edits = 0; // changes in the document; more than there are snapshots after a long session
 
 const LOSS = { binaryContentEmptied: "첨부 내용이 비었습니다", controlOmitted: "개체가 빠졌습니다", metadataReduced: "속성이 줄었습니다" };
 
-const sizes = () => Array.from({ length: doc.pageCount() }, (_, i) => {
-  const { width, height } = JSON.parse(doc.getPageInfo(i));
+const sizes = (d = doc) => Array.from({ length: d.pageCount() }, (_, i) => {
+  const { width, height } = JSON.parse(d.getPageInfo(i));
   return { width, height };
 });
 const written = (out) => {
@@ -59,8 +61,11 @@ function change(fn) {
 }
 
 const commands = {
-  async open({ bytes }) {
+  async open({ bytes, right }) {
     await ready;
+    beside?.free();
+    beside = null;
+    if (right) return sizes(beside = new HwpDocument(new Uint8Array(bytes)));
     doc?.free();
     doc = null;
     undo = [];
@@ -101,7 +106,7 @@ const commands = {
   save: ({ ext }) => written(ext === "hwp" ? doc.exportHwpWithReport() : doc.exportHwpxWithReport()),
   // Korean text whose font is missing: Word and Hangul take Batang, rhwp Malgun Gothic.
   // rhwp places every letter by itself; 6️⃣ needs its digit and frame in one text
-  page: ({ i }) => doc.renderPageSvg(i)
+  page: ({ i, right }) => (right ? beside : doc).renderPageSvg(i)
     .replace(/(font-family="&apos;(?![^&]*(?:Gothic|Dotum|Gulim|HCR|Haansoft|Sans KR|Pretendard))[ -%'-~]+&apos;,)(?=&apos;Malgun Gothic&apos;)/gi, "$1&apos;Batang&apos;,&apos;바탕&apos;,")
     .replace(/(<text[^>]*?)(?: textLength="[^"]*" lengthAdjust="\w+")?>([0-9#*])<\/text>\s*<text[^>]*>\u20e3<\/text>/g, "$1>$2\u20e3</text>"),
   async hwp({ bytes }) {
