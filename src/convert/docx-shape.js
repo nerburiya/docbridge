@@ -52,6 +52,7 @@ function picture(s, context) {
   })(run);
   const props = pic["pic:pic"].find((x) => x["pic:spPr"])["pic:spPr"];
   props[props.findIndex((x) => x["a:xfrm"])] = xfrm(s);
+  if (s.line) props.push(lineOf(s.line));
   return pic;
 }
 

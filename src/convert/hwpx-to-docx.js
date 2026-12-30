@@ -203,7 +203,7 @@ function readPart(el, ctx) {
   const p = placed(el);
   if (el.name === "hp:pic") {
     const file = ctx.bin(at(kid(el, "hc:img"), "binaryItemIDRef"));
-    return file ? { ...p, pic: file } : null;
+    return file ? { ...p, pic: file, line: shapeLine(el) } : null;
   }
   const line = shapeLine(el);
   if (el.name === "hp:line" || el.name === "hp:connectLine") {
@@ -546,11 +546,11 @@ function readPic(pic, ctx, align) {
   const id = at(kid(pic, "hc:img"), "binaryItemIDRef");
   const file = ctx.bin(id);
   if (!file) return null;
-  // 0 in curSz: that side was never resized
-  const side = (a) => ["hp:curSz", "hp:sz", "hp:orgSz"].map((k) => n(kid(pic, k), a)).find(Boolean) || 0;
+  // hp:sz is the size on the page. curSz can be left from before the group it was in was scaled down, or 0
+  const side = (a) => ["hp:sz", "hp:curSz", "hp:orgSz"].map((k) => n(kid(pic, k), a)).find(Boolean) || 0;
   const pos = kid(pic, "hp:pos"), floats = at(pos, "treatAsChar") === "0";
   const x = floats && at(pos, "horzAlign") === "LEFT" && /PARA|COLUMN/.test(at(pos, "horzRelTo")) ? n(pos, "horzOffset") | 0 : undefined;
-  return { kind: "img", inline: !floats, align: floats ? at(pos, "horzAlign") : align, pics: [{ ...file, w: side("width"), h: side("height"), x, y: n(pos, "vertOffset") | 0 }] };
+  return { kind: "img", inline: !floats, align: floats ? at(pos, "horzAlign") : align, pics: [{ ...file, w: side("width"), h: side("height"), x, y: n(pos, "vertOffset") | 0, line: shapeLine(pic) }] };
 }
 
 export function readHwpx(bytes) {
@@ -816,7 +816,10 @@ function table(t, ctx, maxW) {
 function picture(p, maxW) {
   let w = p.w / 75 || 300, h = p.h / 75 || 200;
   if (w > maxW / 15) { h *= maxW / 15 / w; w = maxW / 15; }
-  return { w: Math.round(w * 15), run: new ImageRun({ type: p.type, data: p.data, transformation: { width: Math.round(w), height: Math.round(h) } }) };
+  return { w: Math.round(w * 15), run: new ImageRun({
+    type: p.type, data: p.data, transformation: { width: Math.round(w), height: Math.round(h) },
+    outline: p.line && { type: "solidFill", solidFillType: "rgb", value: p.line.color, width: Math.max(3175, Math.round(p.line.width * 127)) },
+  }) };
 }
 
 function image(b, ctx, maxW) {

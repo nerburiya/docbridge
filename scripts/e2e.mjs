@@ -15,6 +15,7 @@ import puppeteer from "puppeteer-core";
 import { parse, validateHwpx } from "kordoc";
 import { unzipSync, zipSync, strFromU8, strToU8 } from "fflate";
 import { compareBlocks } from "../src/compare.js";
+import { hwpxToDocx } from "../src/convert/hwpx-to-docx.js";
 import { docxToHwpx } from "../src/convert/docx-to-hwpx.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -584,6 +585,24 @@ for (const sample of samples) {
   await phone.close();
 }
 check(await page.$eval("#file", (i) => i.accept) === ".hwp,.hwpx,.docx" && await page.$eval("#inapp", (p) => p.hidden), "a PC still filters by extension");
+
+// HWPX pictures: the size on the page counts, not what is left in curSz; borders come along, in the text and floating
+{
+  const zip = unzipSync(await readFile(path.join(root, "samples", "pictures.hwpx")));
+  const drawn = async (edit) => {
+    const name = "Contents/section0.xml";
+    const { data: bytes } = await hwpxToDocx(zipSync({ ...zip, [name]: strToU8(edit(strFromU8(zip[name]))) }));
+    return strFromU8(unzipSync(bytes)["word/document.xml"]);
+  };
+  const sizes = (xml) => [...xml.matchAll(/<wp:extent cx="(\d+)" cy="(\d+)"/g)].map((m) => m[1] + "x" + m[2]).join();
+  const plain = await drawn((x) => x);
+  const line = '<hp:lineShape color="#1010B5" width="85" style="SOLID"/>';
+  const odd = await drawn((x) => x.replace(/<hp:curSz [^>]*>/g, '<hp:curSz width="99999" height="88888"/>').replace(/<hp:imgRect>/g, line + "<hp:imgRect>"));
+  const over = await drawn((x) => x.replace(/textWrap="\w+"/g, 'textWrap="BEHIND_TEXT"').replace(/treatAsChar="1"/g, 'treatAsChar="0"').replace(/<hp:imgRect>/g, line + "<hp:imgRect>"));
+  const borders = (xml) => (xml.match(/<a:ln w="10795">[\s\S]*?1010B5/g) || []).length;
+  check(sizes(plain) && sizes(odd) === sizes(plain), `pictures keep their size on the page: ${sizes(odd)}`);
+  check(borders(odd) === 10 && borders(over) === 10 && over.includes("<wp:anchor") && !borders(plain), `picture borders: ${borders(odd)} in the text, ${borders(over)} behind it`);
+}
 
 // Small corrections: they end up in a new document, and nothing else changes
 for (const [name, word, cell] of [["sample.docx", "추", "6"], ["notes.hwpx", "둘", null], ["textbox-nested.hwp", "글", null]]) {
