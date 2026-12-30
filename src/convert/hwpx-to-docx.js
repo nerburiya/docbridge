@@ -18,7 +18,7 @@ import {
   HeightRule, TabStopType, LeaderType, TableLayoutType, TableBorders, Header, Footer, PageNumber, FootnoteReferenceRun, EndnoteReferenceRun,
 } from "docx";
 import { unzipSync, zipSync, strFromU8, strToU8 } from "fflate";
-import { parseXml, kids, kid, FMT } from "./docx-to-hwpx.js";
+import { parseXml, kids, kid, FMT, halfSpaceRest } from "./docx-to-hwpx.js";
 import { ShapeRun } from "./docx-shape.js";
 
 const TW = 1 / 5; // twips per HWPUNIT
@@ -61,6 +61,7 @@ function readHeader(xml) {
       bold: !!kid(c, "hh:bold"), italic: !!kid(c, "hh:italic"),
       // 장평 (glyph width %) and 자간 (% of the font size); Hangul forms shrink these to fit lines
       ratio: n(kid(c, "hh:ratio"), "hangul") || 100, spacing: n(kid(c, "hh:spacing"), "hangul"),
+      halfSpace: at(c, "useFontSpace") !== "1", // spaces half an em wide, whatever the font
       sup: !!kid(c, "hh:supscript"), sub: !!kid(c, "hh:subscript"),
       underline: !!u && at(u, "type") !== "NONE",
       strike: !!s && !["NONE", "3D", undefined].includes(at(s, "shape")), // Hangul writes "3D" for no line, and draws none
@@ -683,11 +684,15 @@ function textRuns(r, ctx, maxW = Infinity) {
     font: r.fontH || r.fontL ? { ascii: r.fontL || r.fontH, hAnsi: r.fontL || r.fontH, eastAsia: r.fontH || r.fontL } : undefined,
   };
   if (r.field) return [new TextRun({ ...base, children: [r.field] })];
+  // Hangul's spaces are wider than the font's, and lines would break elsewhere: they get the rest as letter spacing
+  const wider = r.halfSpace ? Math.round(halfSpaceRest(r) * 20) : 0;
   const out = [];
   r.text.split("\n").forEach((line, i) => {
-    const children = [];
-    line.split("\t").forEach((piece, j) => { if (j) children.push(new Tab()); if (piece) children.push(piece); });
-    out.push(new TextRun({ ...base, break: i ? 1 : undefined, children }));
+    (wider ? line.split(/( +)/).filter((s, k) => s || !k) : [line]).forEach((part, k) => {
+      const children = [];
+      part.split("\t").forEach((piece, j) => { if (j) children.push(new Tab()); if (piece) children.push(piece); });
+      out.push(new TextRun({ ...base, characterSpacing: part[0] === " " && wider ? (base.characterSpacing || 0) + wider : base.characterSpacing, break: i && !k ? 1 : undefined, children }));
+    });
   });
   return out;
 }
@@ -740,6 +745,11 @@ function paragraph(b, ctx, width) {
   else if (pp.lsType === "PERCENT" && pp.lsValue) Object.assign(spacing, { line: Math.round(size * pp.lsValue / 100 * 20), lineRule: LineRuleType.EXACT });
   else if (pp.lsType === "FIXED" && pp.lsValue) Object.assign(spacing, { line: Math.round(pp.lsValue * TW), lineRule: LineRuleType.EXACT });
   else if (pp.lsType === "AT_LEAST" && pp.lsValue) Object.assign(spacing, { line: Math.round(pp.lsValue * TW), lineRule: LineRuleType.AT_LEAST });
+  // Digits and quotation marks are wider in Word's fonts. Where the text all but fills the lines it has in Hangul,
+  // the font's narrow spaces make up for that; wide ones would push it onto another line. In table cells they
+  // made rows higher and full pages spill over, so cells keep the narrow ones
+  const room = (width - ((pp.left || 0) + (pp.right || 0)) * TW) / TW;
+  const need = textWidth(b), roomy = width === ctx.bodyW && need < ((seg?.lines ?? Math.ceil(need / room)) - 0.08) * room;
   return new Paragraph({
     alignment: ALIGN[pp.align], indent, spacing, tabStops: tabStops(b, width),
     heading: level ? HEADINGS[Math.min(6, level)] : undefined,
@@ -747,7 +757,7 @@ function paragraph(b, ctx, width) {
     wordWrap: pp.anywhere || undefined, // writes w:wordWrap="0": Hangul text may break inside a word
     widowControl: pp.widow || undefined, keepNext: pp.keepNext || undefined, keepLines: pp.keepLines || undefined,
     run: markRun(b.mark),
-    children: [...(b.back ? [b.back] : []), ...b.runs.flatMap((r) => textRuns(r, ctx, width))],
+    children: [...(b.back ? [b.back] : []), ...b.runs.flatMap((r) => textRuns(roomy ? r : { ...r, halfSpace: false }, ctx, width))],
   });
 }
 

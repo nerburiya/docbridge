@@ -5,6 +5,7 @@
 //   npm run build && npm test
 //   CHROME_PATH=/path/to/chrome npm test     (if Chrome is not found)
 //   SHOTS=1 npm test                         (also save screenshots to test-output/)
+//   SHARD=0/4 npm test                       (a quarter of the samples; run 0/4 to 3/4 side by side for all checks)
 
 import http from "node:http";
 import { readFile, mkdir, readdir, rm, writeFile } from "node:fs/promises";
@@ -22,7 +23,8 @@ import { applyDocxRuns, docxToHwpx } from "../src/convert/docx-to-hwpx.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dist = path.join(root, "dist");
-const out = path.join(root, "test-output");
+const [shard, shards] = (process.env.SHARD || "0/1").split("/").map(Number);
+const out = path.join(root, "test-output", shards > 1 ? `shard-${shard}` : "");
 const shots = !!process.env.SHOTS;
 
 const CHROME = process.env.CHROME_PATH || [
@@ -60,6 +62,9 @@ const cdp = await page.createCDPSession();
 
 let failures = 0;
 const check = (ok, msg) => { console.log(`${ok ? "  ok  " : "  FAIL"} ${msg}`); if (!ok) failures++; };
+
+// Text of a DOCX part without the breaks between runs: words and widened spaces are runs of their own
+const whole = (xml) => xml.replace(/<\/w:t><\/w:r><w:r>(?:<w:rPr>(?:(?!<\/w:rPr>).)*<\/w:rPr>)?<w:t[^>]*>/g, "");
 
 // Differences in a table are found cell by cell: "0.2.1" is row 2, column 1 of the table that is block 0
 {
@@ -110,6 +115,24 @@ const check = (ok, msg) => { console.log(`${ok ? "  ok  " : "  FAIL"} ${msg}`); 
   }
 }
 
+// Spaces: Hangul draws them half an em wide, so DOCX gets them that wide where the line has room, and HWPX gets them back.
+// A line of nothing but a picture is as high as the picture
+{
+  const zip = unzipSync(await readFile(path.join(root, "samples", "pictures.hwpx"))), name = "Contents/section0.xml", src = strFromU8(zip[name]);
+  const para = (t, lines, end) => `<hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="0"><hp:t>${t}</hp:t></hp:run><hp:linesegarray>${`<hp:lineseg textpos="0" vertpos="0" vertsize="1000" textheight="1000" baseline="850" spacing="600" horzpos="0" horzsize="42520" flags="393216"/>`.repeat(lines)}</hp:linesegarray></hp:p>${end}`;
+  const full = "가나다라 ".repeat(12).trim(), at = src.lastIndexOf("</hs:sec>");
+  const { data } = await hwpxToDocx(zipSync({ ...zip, [name]: strToU8(src.slice(0, at) + para("하나 둘 셋", 1, "") + para(full, 1, "") + src.slice(at)) }));
+  const doc = strFromU8(unzipSync(data)["word/document.xml"]).split("<w:p>");
+  const wide = (t) => (doc.find((p) => p.replace(/<[^>]*>/g, "") === t)?.match(/<w:spacing w:val="\d+"\/>/g) || []).length;
+  const back = unzipSync((await docxToHwpx(data)).data), head = strFromU8(back["Contents/header.xml"]), body = strFromU8(back[name]);
+  const id = /charPrIDRef="(\d+)"><hp:t>하나 둘 셋</.exec(body)?.[1];
+  const half = new RegExp(`<hh:charPr id="${id}"[^>]*useFontSpace="0"[\\s\\S]*?<hh:spacing hangul="0"`).test(head);
+  check(wide("하나 둘 셋") === 2 && wide(full) === 0 && half, `spaces: ${wide("하나 둘 셋")} widened, ${wide(full)} in a full line, back in HWPX (${half})`);
+  const pics = [...body.matchAll(/<hp:p paraPrIDRef="(\d+)"[^>]*>((?:(?!<\/hp:p>)[\s\S])*)/g)].filter((m) => /<hp:pic /.test(m[2]) && /treatAsChar="1"/.test(m[2]) && !/<hp:t>[^<]*[^\s<]/.test(m[2]));
+  const tight = pics.filter((m) => new RegExp(`<hh:paraPr id="${m[1]}"(?:(?!</hh:paraPr>)[\\s\\S])*<hh:lineSpacing type="PERCENT" value="100"`).test(head));
+  check(pics.length > 0 && tight.length === pics.length, `lines of pictures only: ${tight.length} of ${pics.length} as high as the picture`);
+}
+
 // Emoji: no invisible parts Hangul would draw as boxes, and 6️⃣ in one run and one font even if Word split it
 {
   const r = (t) => `<w:r><w:t xml:space="preserve">${t}</w:t></w:r>`;
@@ -140,7 +163,7 @@ for (const [lang, want] of [["ko", "굴림,바탕"], ["en-US", "Arial,Arial"]]) 
 await page.goto(url);
 await page.waitForFunction(() => document.getElementById("ver").textContent.includes("kordoc"), { timeout: 60000 });
 
-const samples = (await readdir(path.join(root, "samples"))).filter((f) => /\.(hwpx?|docx)$/.test(f));
+const samples = (await readdir(path.join(root, "samples"))).filter((f) => /\.(hwpx?|docx)$/.test(f)).filter((_, i) => i % shards === shard);
 let pageView = false;
 { // the first screen: its button opens the file chooser, and nothing about a document shows yet
   const [chooser] = await Promise.all([page.waitForFileChooser({ timeout: 5000 }).catch(() => null), page.click(".pick")]);
@@ -194,7 +217,7 @@ for (const sample of samples) {
     }
     if (shots) await page.screenshot({ path: path.join(out, `${sample}-${t.key}.png`), fullPage: true });
     // page view: right number of pages, the first one really drawn, only near ones drawn
-    const hwp = /^hwpx?$/.test(t.key) || t.key === "original";
+    const hwp = /^(hwpx?|docx)$/.test(t.key) || t.key === "original";
     check(await page.$eval("#views", (v) => !v.hidden) === hwp, `tab ${t.label}: page view ${hwp ? "offered" : "not offered"}`);
     check(await page.$eval("#print", (b) => !b.hidden), `tab ${t.label}: PDF offered`);
     if (hwp) {
@@ -215,6 +238,7 @@ for (const sample of samples) {
         check(await page.waitForFunction(() => [...document.querySelectorAll("#pane img")].at(-1).naturalWidth, { timeout: 10000 }).then(() => true, () => false), `tab ${t.label}: last page drawn after scrolling`);
       }
       if (shots) await page.screenshot({ path: path.join(out, `${sample}-${t.key}-pages.png`) });
+      if (t.key === "docx") check(await page.$eval("#edit", (b) => b.hidden && b.disabled), "a DOCX made from HWP is only looked at");
       await page.click("#view-blocks");
       // PDF: the browser prints every page at its own size, with letters (not a picture of them)
       if (t.key === "original") {
@@ -337,7 +361,7 @@ for (const sample of samples) {
         check(ok && /달라짐 0 왼쪽만 0 오른쪽만 0/.test(stats), `download ${f}: keeps outline/paragraph numbers and bullets (${ok}), compare equal`);
       } else if (sample === "objects.hwpx" && f.endsWith(".docx")) {
         const xml = strFromU8(unzipSync(bytes)["word/document.xml"]);
-        const order = ["묶음 왼쪽 글상자", "묶음 오른쪽 글상자", "표보다 위에 있는 글", "표 왼쪽", "표 아래 설명글", "⑩", "성명: ", "떠 있는 상자"].map((t) => xml.indexOf(t));
+        const order = ["묶음 왼쪽 글상자", "묶음 오른쪽 글상자", "표보다 위에 있는 글", "표 왼쪽", "표 아래 설명글", "⑩", "성명: ", "떠 있는 상자"].map((t) => whole(xml).indexOf(t));
         const inOrder = order.every((p, i) => p > (order[i - 1] ?? 0));
         const scripts = /"superscript"\/>(?:(?!<w:t[ >]).)*<w:t[^>]*>2</.test(xml) && /"subscript"\/>(?:(?!<w:t[ >]).)*<w:t[^>]*>2</.test(xml);
         check(inOrder && scripts && !xml.includes("입력하세요"), `download ${f}: group, caption and composed characters in order (${inOrder}), super/subscript (${scripts}), no form field prompt`);
@@ -346,7 +370,7 @@ for (const sample of samples) {
         const floats = one(/<wp:positionH relativeFrom="column"><wp:posOffset>254000</, /prst="roundRect"/, /D0F0D0/, /떠 있는 상자/) && one(/prst="ellipse"/) && one(/<a:custGeom>/) && one(/prst="line"/, /<a:tailEnd type="triangle"/);
         check(drawings.length === 5 && grouped && floats, `download ${f}: ${drawings.length} drawings, group (${grouped}), floating shapes (${floats})`);
       } else if (sample === "notes.hwpx" && f.endsWith(".docx")) {
-        const z = unzipSync(bytes), part = (re) => Object.keys(z).filter((n) => re.test(n)).map((n) => strFromU8(z[n])).join("");
+        const z = unzipSync(bytes), part = (re) => Object.keys(z).filter((n) => re.test(n)).map((n) => whole(strFromU8(z[n]))).join("");
         const header = part(/word\/header\d+\.xml$/).includes("2026년 사업 보고서");
         const number = /<w:instrText[^>]*>\s*PAGE\b/.test(part(/word\/footer\d+\.xml$/));
         const notes = part(/word\/footnotes\.xml$/).includes("둘째 각주입니다.") && part(/word\/endnotes\.xml$/).includes("미주입니다.");
@@ -363,7 +387,7 @@ for (const sample of samples) {
         check(counts.join() === "2,3,2,2,1" && apart && inText, `download ${f}: pictures side by side (${counts}), floating ones keep their distance (${apart}), in the text (${inText})`);
       } else if (sample === "tabs.hwpx" && f.endsWith(".docx")) {
         const xml = strFromU8(unzipSync(bytes)["word/document.xml"]);
-        const of = (text) => xml.split("<w:p>").find((p) => p.includes(text)) || "";
+        const of = (text) => whole(xml).split("<w:p>").find((p) => p.includes(text)) || "";
         const stops = (text) => [...of(text).matchAll(/<w:tab w:val="(\w+)" w:pos="(\d+)"(?: w:leader="(\w+)")?/g)].map((m) => m.slice(1).filter(Boolean).join(" ")).join(", ");
         const got = ["제1장", "제2장", "내어쓰기", "담당", "기본", "왼쪽 글"].map(stops);
         // past the edge of the text (8504): pulled back to it, less the right indent; none: the default step
@@ -381,7 +405,7 @@ for (const sample of samples) {
         };
         const got = (xml.match(/<w:sectPr[\s\S]*?<\/w:sectPr>/g) || []).map((s) => {
           const type = /<w:titlePg\/>/.test(s) ? "first" : "default";
-          return [/본문 머리말|앞부분 머리말/.exec(story(s, "header", type))?.[0] || "-", /\bPAGE\b/.test(story(s, "footer", type)) ? /<w:pgNumType[^>]*w:fmt="(\w+)"/.exec(s)[1] : "-", /w:start="(\d+)"/.exec(s)?.[1] || "", +/w:w="(\d+)"/.exec(s)[1] > +/w:h="(\d+)"/.exec(s)[1] ? "가로" : "세로"].join(" ");
+          return [/본문 머리말|앞부분 머리말/.exec(whole(story(s, "header", type)))?.[0] || "-", /\bPAGE\b/.test(story(s, "footer", type)) ? /<w:pgNumType[^>]*w:fmt="(\w+)"/.exec(s)[1] : "-", /w:start="(\d+)"/.exec(s)?.[1] || "", +/w:w="(\d+)"/.exec(s)[1] > +/w:h="(\d+)"/.exec(s)[1] ? "가로" : "세로"].join(" ");
         });
         const want = ["- -  세로", "앞부분 머리말 -  세로", "본문 머리말 decimal 1 세로", "본문 머리말 decimal  가로", "본문 머리말 decimal  세로"];
         const third = /\bPAGE\b/.test(story(xml.match(/<w:sectPr[\s\S]*?<\/w:sectPr>/g)[1], "footer", "default")); // hidden on page 2 only
@@ -559,6 +583,8 @@ for (const sample of samples) {
   }
   await page.click("#mode-single");
 }
+
+if (shard) await finish(); // the rest does not depend on the samples: once is enough
 
 // Page drawings: 6️⃣ in one text, or the digit and its frame come out side by side; bold letters once in what is printed
 {
@@ -763,9 +789,12 @@ for (const [name, word, cell] of [["sample.docx", "추", "6"], ["notes.hwpx", "�
   await page.click("#mode-single");
 }
 
+await finish();
+async function finish() {
 check(errors.length === 0, `no page errors${errors.length ? ": " + errors.join(" | ") : ""}`);
 await writeFile(path.join(out, "README.txt"), "Files downloaded by scripts/e2e.mjs. Safe to delete.\n");
 await browser.close();
 server.close();
 console.log(failures ? `\n${failures} check(s) failed` : "\nall checks passed");
 process.exit(failures ? 1 : 0);
+}

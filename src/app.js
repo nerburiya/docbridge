@@ -59,7 +59,7 @@ function dropPagesWorker(w) { if (pagesWorker === w) pagesWorker = null; w.stop(
 function stopPages() { pagesRun++; pagesSeen.forEach((o) => o.disconnect()); pagesSeen = []; opened = null; }
 
 async function showPages(el, tab) {
-  const drawn = await drawPages(el, () => tab.bytes, "구조", (e) => {
+  const drawn = await drawPages(el, () => pageBytes(tab), "구조", (e) => {
     if (state.editing) setEditing(false);
     state.view = "blocks"; // the structure needs no download
     showSingle();
@@ -68,7 +68,7 @@ async function showPages(el, tab) {
   if (!drawn) return;
   $("tabnote").textContent += ` · ${drawn.imgs.length}쪽`;
   opened = { tab, ...drawn };
-  $("edit").disabled = false;
+  $("edit").disabled = $("edit").hidden;
 }
 
 // The pages of a file into an element, or undefined if that failed or something else is shown meanwhile.
@@ -128,18 +128,20 @@ async function drawPages(el, getBytes, meanwhile, onFail, right = false) {
 for (const view of ["blocks", "pages"]) $(`view-${view}`).addEventListener("click", () => { state.view = view; showSingle(); });
 
 // ---- PDF: the browser prints the pages ------------------------------------------
-// Tabs without pages of their own print the first that has them: the original HWP/HWPX, or the HWPX made from a DOCX
+// Tabs without pages of their own print the first that has them: the HWPX made from an original DOCX
 const printable = (tab) => (hasPages(tab) ? tab : state.doc.tabs.find(hasPages));
-// The same for looking, but only for an original: a DOCX made from HWP must not pass for the HWP it came from
-const viewable = (tab) => (hasPages(tab) || tab.original ? printable(tab) : undefined);
+// A DOCX made from HWP must not pass for the HWP it came from: its pages are drawn from that very file, by way of HWPX
+const madeDocx = (tab) => tab.ext === "docx" && !tab.original && !!tab.bytes;
+const viewable = (tab) => (madeDocx(tab) ? tab : hasPages(tab) || tab.original ? printable(tab) : undefined);
+const pageBytes = (tab) => (hasPages(tab) ? tab.bytes : (tab.original && printable(tab)?.bytes) || call("pages", { key: tab.key }));
 $("print").addEventListener("click", async () => {
-  const shown = tabByKey(state.active), tab = printable(shown), run = pagesRun, sheets = $("sheets");
+  const shown = tabByKey(state.active), tab = viewable(shown) ?? printable(shown), run = pagesRun, sheets = $("sheets");
   const mine = pagesWorker ??= connect("./pages-worker.js");
   const urls = [], clear = () => { sheets.replaceChildren(); urls.forEach(URL.revokeObjectURL); };
   const say = (at) => busy(true, `쪽을 그리는 중… ${at} 인쇄 창이 열리면 대상을 "PDF로 저장"으로 고르세요.${shown.ext === "docx" ? " 한글 문서로 바꾼 모양이라 Word와 조금 다를 수 있습니다." : ""}`);
   say("처음 한 번은 약 12MB를 내려받습니다.");
   try {
-    const pages = await mine.call("open", { bytes: tab.bytes });
+    const pages = await mine.call("open", { bytes: await pageBytes(tab) });
     const sizes = [...new Set(pages.map((p) => `${p.width}px ${p.height}px`))];
     const style = document.createElement("style");
     style.textContent = sizes.map((s, i) => `@page s${i} { size: ${s}; margin: 0 }`).join("\n");
@@ -381,7 +383,7 @@ function showSingle() {
   else if (pages && !tab.original) bits.push("한글에서 연 쪽 나눔과 조금 다를 수 있습니다");
   $("views").hidden = !paged;
   $("print").hidden = !printable(tab);
-  $("edit").hidden = !pages;
+  $("edit").hidden = !pages || paged.ext === "docx"; // a corrected DOCX would come back as HWPX
   $("edit").disabled = true; // until the pages are there
   $("view-blocks").classList.toggle("on", !pages);
   $("view-pages").classList.toggle("on", pages);
@@ -448,7 +450,6 @@ function placeIn(pane, at) {
 
 // Both documents as pages. A DOCX is drawn by way of HWPX, made from that very file
 async function comparePages(a, b) {
-  const bytes = (tab) => (hasPages(tab) ? tab.bytes : tab.original && tab.ext === "docx" ? printable(tab)?.bytes : null) ?? call("pages", { key: tab.key });
   const fail = (e) => {
     state.compareView = "blocks";
     showCompare();
@@ -457,7 +458,7 @@ async function comparePages(a, b) {
   const run = pagesRun, counts = [];
   $("paneR").innerHTML = "";
   for (const [el, tab, right] of [["paneL", a, false], ["paneR", b, true]]) { // the first one closes what was open
-    const drawn = await drawPages($(el), () => bytes(tab), "차이 보기", fail, right);
+    const drawn = await drawPages($(el), () => pageBytes(tab), "차이 보기", fail, right);
     if (!drawn || run !== pagesRun) return;
     counts.push(`${drawn.imgs.length}쪽`);
   }

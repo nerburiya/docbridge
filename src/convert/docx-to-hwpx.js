@@ -885,6 +885,11 @@ const look = (table, font) => table.find(([re]) => re.test(font))?.[1];
 // Word draws Korean text in Batang when the font is missing or has no Korean, in Malgun Gothic next to a few
 const koreanLine = (font = DEFAULT_H) => look(KOREAN, font) ?? (/^(Times New Roman|MS |Yu |游|Microsoft (YaHei|JhengHei))/i.test(font) ? 1.73 : 1.301);
 const latinLine = (font = DEFAULT_H) => look(KOREAN, font) ?? look(LATIN, font) ?? 1.2;
+// Width of a space over the font size in the fonts Word finds; those of Windows and Office (바탕, 굴림, HY…) have a third
+const SPACE = [[/^(바탕|굴림|돋움|궁서)체/, 0.5], [/^맑은 고딕/, 0.352], [/^(함초롬|한컴 ?말랑)/, 0.3], [/^(한컴 ?고딕|한컴 ?산뜻돋움)/, 0.264], [/^나눔고딕/, 0.28], [/^휴먼모음T/, 0.551], [/^휴먼둥근헤드라인/, 0.5], [/^휴먼/, 0.4], [/^Noto Sans/, 0.22], [/^Noto Serif/, 0.259]];
+const spaceOf = (font = "") => SPACE.find(([re]) => re.test(font))?.[1] ?? 1 / 3;
+// What a font's space lacks to half an em, in pt: Hangul's own spaces are that wide (useFontSpace="0")
+export const halfSpaceRest = ({ fontH, fontL = fontH, size, ratio }) => ((0.5 - spaceOf(fontL)) * (size || 10) * (ratio || 100)) / 100;
 // ponytail: other Latin fonts count as 1.2; a document grid (w:docGrid type="lines") is ignored
 function lineShape(b) {
   let runs = b.runs.filter((r) => r.text?.trim());
@@ -896,7 +901,9 @@ function lineShape(b) {
     size = Math.max(size, s);
     line = Math.max(line, s * Math.max(han || korean ? koreanLine(fontH) : 0, latin ? latinLine(fontL) : 0));
   }
-  return { size, factor: line / size };
+  // A line of nothing but pictures is as high as they are (measured in Word)
+  const pics = b.runs.some((r) => r.img && !r.img.anchor) && !b.runs.some((r) => r.text?.trim() || r.field || r.note || r.noteMark);
+  return { size, factor: line / size, pics };
 }
 
 // Height of a line in HWPUNIT, as Word has it
@@ -991,10 +998,10 @@ class Header {
     const size = Math.round((r.size || 10) * 100);
     // Hangul counts letter spacing in % of the font size
     const ratio = Math.min(200, Math.max(50, r.ratio || 100)), spacing = Math.min(50, Math.max(-50, Math.round(((r.spacing || 0) * HU * 100) / size)));
-    const key = [h, l, size, ratio, spacing, r.color, !!r.bold, !!r.italic, !!r.underline, !!r.strike, r.script || ""].join("|");
+    const key = [h, l, size, ratio, spacing, !!r.halfSpace, r.color, !!r.bold, !!r.italic, !!r.underline, !!r.strike, r.script || ""].join("|");
     if (!this.chars.has(key)) {
       const id = this.charNext++;
-      this.chars.set(key, `<hh:charPr id="${id}" height="${size}" textColor="${r.color || "#000000"}" shadeColor="none" useFontSpace="1" useKerning="0" symMark="NONE" borderFillIDRef="1">`
+      this.chars.set(key, `<hh:charPr id="${id}" height="${size}" textColor="${r.color || "#000000"}" shadeColor="none" useFontSpace="${r.halfSpace ? 0 : 1}" useKerning="0" symMark="NONE" borderFillIDRef="1">`
         + `<hh:fontRef hangul="${h}" latin="${l}" hanja="${h}" japanese="${h}" other="${l}" symbol="${l}" user="${l}"/>`
         + `<hh:ratio ${ALL7(ratio)}/><hh:spacing ${ALL7(spacing)}/><hh:relSz ${ALL7(100)}/><hh:offset ${ALL7(0)}/>`
         + (r.italic ? "<hh:italic/>" : "") + (r.bold ? "<hh:bold/>" : "")
@@ -1023,7 +1030,9 @@ class Header {
     // HWPX indents a hanging first line by moving the left edge; Word keeps the left edge
     const m = { intent: first, left: first < 0 ? left + first : left, right, prev: (pp.before || 0) * HU, next: (pp.after || 0) * HU };
     let ls = { type: "PERCENT", value: Math.round(factor * 100) };
-    if (pp.line && (!pp.lineRule || pp.lineRule === "auto")) ls.value = Math.round((pp.line / 240) * factor * 100);
+    const auto = !pp.lineRule || pp.lineRule === "auto";
+    if (shape.pics && (!pp.line || auto)) ls.value = Math.round(100 + Math.max(0, (pp.line || 240) / 240 - 1) * factor * 100);
+    else if (pp.line && auto) ls.value = Math.round((pp.line / 240) * factor * 100);
     else if (pp.line && pp.lineRule === "exact") ls = { type: "FIXED", value: pp.line * HU };
     else if (pp.line && pp.lineRule === "atLeast") ls = { type: "AT_LEAST", value: pp.line * HU };
     const align = pp.align || "LEFT";
@@ -1205,8 +1214,24 @@ function joinKeycaps(runs) {
   return out;
 }
 
+// Spaces hwpxToDocx widened to Hangul's half em become such spaces again, in one run with the words around them.
+// Letter spacing would not do: Hangul counts it by the width of the letter, and a space is narrow
+function joinSpaces(runs) {
+  const words = (r) => r?.text?.trim(), out = [];
+  runs.forEach((r, i) => {
+    const rest = r.text && !/[^ ]/.test(r.text) ? halfSpaceRest(r.props) * 20 : 0; // twips, like the spacing
+    const around = rest && [words(runs[i - 1]) && runs[i - 1], words(runs[i + 1]) && runs[i + 1], { props: {} }].find((x) => x && Math.abs((r.props.spacing || 0) - (x.props.spacing || 0) - rest) <= 1);
+    if (around) r = { ...r, props: { ...r.props, spacing: around.props.spacing, halfSpace: true } };
+    const last = out.at(-1), half = (x) => x.props.halfSpace || !x.text.includes(" ");
+    if (last?.text && r.text && (last.props.halfSpace || r.props.halfSpace) && half(last) && half(r) && same(last.props, r.props)) {
+      out[out.length - 1] = { ...last, text: last.text + r.text, props: { ...last.props, halfSpace: true } };
+    } else out.push(r);
+  });
+  return out;
+}
+
 function writeRuns(para, head, w) {
-  const runs = para.runs.length ? joinKeycaps(para.runs) : [{ props: para.empty.props, text: "" }];
+  const runs = para.runs.length ? joinSpaces(joinKeycaps(para.runs)) : [{ props: para.empty.props, text: "" }];
   return runs.map((r) => {
     if (r.img) return `<hp:run charPrIDRef="${head.char(r.props)}">${head.pics.write(r.img, w, head)}<hp:t></hp:t></hp:run>`;
     if (r.field || r.noteMark || r.note) return `<hp:run charPrIDRef="${head.char(r.props)}"><hp:ctrl>${writeCtrl(r, head, w)}</hp:ctrl><hp:t></hp:t></hp:run>`;
