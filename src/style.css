@@ -131,6 +131,8 @@ body:has(#doc:not([hidden])) .foot { display: none; }
 .over span { grid-area: 1 / 1; position: relative; isolation: isolate; align-self: start; mix-blend-mode: multiply; }
 .over span::after { content: ""; position: absolute; inset: 0; background: var(--ink-l); mix-blend-mode: screen; }
 .over .r::after { background: var(--ink-r); }
+/* The background around the pages follows the theme, the colours in .paper do not */
+.paper.pages .pair { width: fit-content; margin: 0 auto 6px; padding: 3px 12px; border-radius: 99px; background: #fff; font-size: 13px; }
 .paper.pages .over img { margin: 0; box-shadow: none; filter: grayscale(1); }
 #compare { --ink-l: rgb(225, 0, 0); --ink-r: rgb(0, 105, 235); }
 #editbox { --card: #fff; position: absolute; z-index: 5; padding: 10px; background: #fff; border: 1px solid var(--accent); border-radius: 12px; box-shadow: 0 10px 34px rgba(10, 20, 50, .3); }

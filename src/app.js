@@ -53,7 +53,7 @@ const hasPages = (tab) => /^hwpx?$/.test(tab.ext) && !!tab.bytes;
 let pagesWorker = null; // started on first use
 let pagesRun = 0;       // a newer view makes older answers void
 let pagesSeen = [];
-let overlay = null;     // both documents over each other: { l, r, pages, at }
+let overlay = null;     // both documents over each other: { l, r, pages, pairs, at }
 let opened = null;      // the pages on screen: { tab, worker, imgs, lay }
 // WASM may be broken after an error, and a failed download is worth another try
 function dropPagesWorker(w) { if (pagesWorker === w) pagesWorker = null; w.stop(); }
@@ -465,21 +465,25 @@ async function comparePages(a, b) {
     if (!drawn || run !== pagesRun) return;
     sides.push(drawn);
   }
-  if (over) layOver(sides);
+  if (over) {
+    let pairs;
+    try { pairs = await sides[0].worker.call("pair"); } catch (e) { if (run === pagesRun) fail(e); return; }
+    if (run !== pagesRun) return;
+    layOver(sides, pairs);
+  }
   $("cmpnote").textContent = [
     `왼쪽 ${sides[0].imgs.length}쪽, 오른쪽 ${sides[1].imgs.length}쪽`,
     [a, b].some((t) => t.ext === "docx") && "DOCX는 HWPX로 바꾼 모양이라 쪽 나눔이 Word와 조금 다를 수 있습니다",
-    over ? "같은 번호의 쪽끼리 흑백으로 겹칩니다. 조금만 밀려도 색이 보입니다" : "달라진 곳은 \"겹쳐 보기\"와 \"차이 보기\"에서 표시합니다",
+    over ? "글이 비슷한 쪽끼리 흑백으로 겹칩니다. 조금만 밀려도 색이 보입니다" : "달라진 곳은 \"겹쳐 보기\"와 \"차이 보기\"에서 표시합니다",
   ].filter(Boolean).join(" · ");
 }
 
-// Each page of the left document with the one of the same number on the right laid over it; the style sheet colours them
-// ponytail: by page number, so a page more on one side sets all after it apart; pair pages by their text if that gets in the way
-function layOver([l, r]) {
-  const pages = Array.from({ length: Math.max(l.imgs.length, r.imgs.length) }, (_, i) => {
+// Each page of the left document with the one on the right that says the same laid over it; the style sheet colours them
+function layOver([l, r], pairs) {
+  const pages = pairs.map(([i, j]) => {
     const page = document.createElement("div");
     page.className = "over";
-    for (const [side, img] of [["l", l.imgs[i]], ["r", r.imgs[i]]]) if (img) {
+    for (const [side, img] of [["l", l.imgs[i]], ["r", r.imgs[j]]]) if (img) {
       const s = document.createElement("span");
       s.className = side;
       s.append(img);
@@ -487,8 +491,16 @@ function layOver([l, r]) {
     }
     return page;
   });
-  $("paneL").replaceChildren(...pages);
-  overlay = { l, r, pages, at: -1 };
+  // Say which pages these are where the numbers differ
+  $("paneL").replaceChildren(...pages.flatMap((page, k) => {
+    const [i, j] = pairs[k];
+    if (i === j) return [page];
+    const p = document.createElement("p");
+    p.className = "pair";
+    p.textContent = i === null ? `오른쪽에만 있는 쪽 (${j + 1}쪽)` : j === null ? `왼쪽에만 있는 쪽 (${i + 1}쪽)` : `왼쪽 ${i + 1}쪽 · 오른쪽 ${j + 1}쪽`;
+    return [p, page];
+  }));
+  overlay = { l, r, pages, pairs, at: -1 };
   $("next").disabled = false;
 }
 
@@ -509,19 +521,19 @@ async function looksSame(a, b) {
 
 // Pages are drawn as the search gets to them
 async function nextOver() {
-  const { l, r, pages, at } = overlay, run = pagesRun;
+  const { l, r, pages, pairs, at } = overlay, run = pagesRun;
   $("next").disabled = true;
   try {
     for (let n = 1; n <= pages.length; n++) {
-      const i = (at + n) % pages.length;
-      if (n > 3) busy(true, `모양이 다른 쪽을 찾는 중… ${i + 1}/${pages.length}쪽`);
-      await Promise.all([l.draw(i), r.draw(i)]);
+      const k = (at + n) % pages.length, [i, j] = pairs[k];
+      if (n > 3) busy(true, `모양이 다른 쪽을 찾는 중… ${k + 1}/${pages.length}쪽`);
+      await Promise.all([l.draw(i), r.draw(j)]);
       if (run !== pagesRun) return;
-      const same = await looksSame(l.imgs[i], r.imgs[i]);
+      const same = await looksSame(l.imgs[i], r.imgs[j]);
       if (run !== pagesRun) return;
       if (same) continue;
-      overlay.at = i;
-      $("paneL").scrollTop = pages[i].offsetTop;
+      overlay.at = k;
+      $("paneL").scrollTop = (i === j ? pages[k] : pages[k].previousSibling).offsetTop;
       return;
     }
     toast("모양이 다른 쪽이 없습니다");

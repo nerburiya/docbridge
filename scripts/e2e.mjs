@@ -18,6 +18,7 @@ import puppeteer from "puppeteer-core";
 import { parse, validateHwpx } from "kordoc";
 import { unzipSync, zipSync, strFromU8, strToU8 } from "fflate";
 import { compareBlocks } from "../src/compare.js";
+import { pairPages } from "../src/pair-pages.js";
 import { hwpxToDocx } from "../src/convert/hwpx-to-docx.js";
 import { applyDocxRuns, docxToHwpx } from "../src/convert/docx-to-hwpx.js";
 
@@ -163,6 +164,13 @@ const whole = (xml) => xml.replace(/<\/w:t><\/w:r><w:r>(?:<w:rPr>(?:(?!<\/w:rPr>
   const a = await read(hwpx), { stats } = await compareBlocks(a, await read(data)), other = await read((await hwpxToDocx(zipSync({ ...zip, [name]: strToU8(strFromU8(unzipSync(hwpx)[name]).replace("뒤 글", "딴 글")) }))).data);
   const same = !stats.modified && !stats.removed && !stats.added, found = (await compareBlocks(a, other)).pairs.some((d) => d.type !== "unchanged");
   check(box && row && own && same && found, `tables in the line: in a box (${box}), side by side (${row}), a wide one apart (${own}), no differences (${same}), a change is found (${found})`);
+}
+
+// Pages that belong together: one added, one gone, one written anew, and pages without text
+{
+  const p = ["표지 그림", "첫째 장은 목적을 적는다", "둘째 장은 방법을 적는다", "", "셋째 장은 결과를 적는다"];
+  const got = [pairPages(p, p), pairPages(p, ["새로 넣은 안내문이다", ...p]), pairPages(p, p.toSpliced(1, 1)), pairPages(p, p.with(2, "아주 다른 말만 남았네"))].map((x) => x.map(([i, j]) => `${i ?? "-"}${j ?? "-"}`).join(" "));
+  check(got.join("|") === "00 11 22 33 44|-0 01 12 23 34 45|00 1- 21 32 43|00 11 22 33 44", `pages paired by their text: ${got.join(" | ")}`);
 }
 
 // Emoji: no invisible parts Hangul would draw as boxes, and 6️⃣ in one run and one font even if Word split it
@@ -407,6 +415,21 @@ for (const sample of samples) {
       check(!differs && ink.red > 300 && ink.blue > 300 && ink.black > 50 && alike.includes("없습니다"), `over each other: changed look ${JSON.stringify(ink)}, with itself "${alike}"`);
     }
     check(got.stats.includes(want) && got.right === path.basename(file) && got.cells === cells, `compare with ${got.right}: ${got.stats}, marked "${got.cells}"`);
+  }
+
+  // A later version with a page more at the front: that page stands alone, the others lie over their own
+  if (sample === "pages.docx") {
+    const z = unzipSync(await readFile(path.join(root, "samples", sample))), file = path.join(out, "쪽 늘린 수정본.docx");
+    z["word/document.xml"] = strToU8(strFromU8(z["word/document.xml"]).replace("<w:body>", '<w:body><w:p><w:r><w:t>새로 넣은 첫 쪽</w:t></w:r></w:p><w:p><w:r><w:br w:type="page"/></w:r></w:p>'));
+    await writeFile(file, zipSync(z));
+    await (await page.$("#other")).uploadFile(file);
+    await page.waitForFunction(() => document.getElementById("right").value === "other" && document.getElementById("busy").hidden, { timeout: 30000 });
+    await page.click("#cmp-over");
+    await page.waitForFunction(() => document.querySelector(".over img")?.naturalWidth && !document.getElementById("next").disabled, { timeout: 60000 }).catch(() => {});
+    const rows = await page.$$eval("#paneL > .over", (es) => es.map((e) => [e.querySelector(".l img"), e.querySelector(".r img")].map((i) => (i ? parseInt(i.alt) : 0)).join("/")));
+    const said = await page.$$eval("#paneL > .pair", (es) => es.map((e) => e.textContent));
+    if (shots) await page.screenshot({ path: path.join(out, "pages-over.png") });
+    check(rows.length > 2 && rows[0] === "0/1" && rows.slice(1).every((r, i) => r === `${i + 1}/${i + 2}`) && said.length === rows.length && said[0].includes("오른쪽에만"), `over each other with a page more: ${rows.join(" ")}, "${said[0]}"`);
   }
 
   // Validate the downloaded files outside the browser

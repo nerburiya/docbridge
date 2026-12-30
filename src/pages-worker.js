@@ -3,6 +3,7 @@
 //   {id, cmd:"open", bytes} -> [{width, height}, …] in px, one per page
 //   {id, cmd:"page", i}     -> SVG text of page i of the open document
 //   Both take right: true for a second document beside it, which is only looked at; opening the first closes it
+//   {id, cmd:"pair"}        -> [[page, page beside it], …], null where there is none
 //   {id, cmd:"hwp", bytes}  -> {bytes, warnings}: the HWPX file as HWP 5; the open document stays
 // Changing the open document (its bytes in the page stay as they were):
 //   {id, cmd:"hit", i, x, y}        -> {at, text} of the paragraph there, or null for headers, footers and notes
@@ -11,6 +12,7 @@
 //   {id, cmd:"undo"}                -> {left, edits, pages}: steps that can still be undone, changes that remain
 //   {id, cmd:"save", ext}           -> {bytes, warnings}
 import init, { HwpDocument } from "@rhwp/core";
+import { pairPages } from "./pair-pages.js";
 
 // rhwp asks for text widths while it lays out lines
 const ctx = new OffscreenCanvas(1, 1).getContext("2d");
@@ -33,6 +35,7 @@ const sizes = (d = doc) => Array.from({ length: d.pageCount() }, (_, i) => {
   const { width, height } = JSON.parse(d.getPageInfo(i));
   return { width, height };
 });
+const texts = (d) => Array.from({ length: d.pageCount() }, (_, i) => JSON.parse(d.getPageTextLayout(i)).runs.map((r) => r.text).join(""));
 const written = (out) => {
   const losses = JSON.parse(out.contentLoss()).losses ?? [];
   const warnings = [...new Set(losses.map((l) => `저장하면서 ${LOSS[l.code] ?? l.code}${l.subject ? ` (${l.subject})` : ""}`))];
@@ -73,6 +76,7 @@ const commands = {
     doc = new HwpDocument(new Uint8Array(bytes));
     return sizes();
   },
+  pair: () => pairPages(texts(doc), texts(beside)),
   hit({ i, x, y }) {
     if (JSON.parse(doc.hitTestHeaderFooter(i, x, y)).hit || JSON.parse(doc.hitTestFootnote(i, x, y)).hit) return null;
     const h = JSON.parse(doc.hitTest(i, x, y));
