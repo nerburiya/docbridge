@@ -48,7 +48,7 @@ kordoc(4.25.97, 버전 고정)은 Node 전용으로 배포된다. `build.mjs`가
 - `shims/jszip.js`(`worker.js`가 불러온다): 압축 없이 저장된 ZIP 항목을 읽는 JSZip `nodeStream`을 브라우저용으로 바꾼다. 한글은 JPG를 압축하지 않고 넣으므로, 빼면 HWPX 미리보기에 그림 대신 "[이미지: image13]"이 나온다.
 - `buffer`, `path`, `util`, `events`, `stream`, `process` → npm 브라우저 대체 패키지.
 - 그 밖의 Node 전용 모듈(`fs`, `child_process`, `net` 등) → `shims/stub.cjs`: 불러오기는 되지만 호출하면 오류. esbuild가 이름 있는 import를 연결할 수 있게 `ownKeys`로 이름 목록을 노출한다.
-- 무거운 선택 의존성(`@rhwp/core`, puppeteer-core, onnxruntime, MCP SDK, commander 등)은 번들에서 뺀다.
+- 무거운 선택 의존성(`@rhwp/core`, sharp, puppeteer-core, onnxruntime, MCP SDK, commander 등)은 번들에서 뺀다. `import()`로 부르면 설치되지 않은 것처럼 실패해야 한다. 대체 모듈을 주면 kordoc이 `sharp`가 있는 줄 알고 GIF가 든 문서를 통째로 못 읽는다(2026-12-30).
 
 **kordoc을 올릴 때 확인할 것**: 새 버전이 다른 CommonJS 패키지를 `createRequire`로 부르는지(`grep -n "createRequire(" node_modules/kordoc/dist/*.js`), 새 zlib 함수를 쓰는지 본 뒤 `npm test`로 확인한다.
 
@@ -128,7 +128,7 @@ kordoc(4.25.97, 버전 고정)은 Node 전용으로 배포된다. `build.mjs`가
    - 달라진 글자만 지우고 넣어서 나머지 서식이 남고, 새 글자는 그 자리의 서식을 따른다. rhwp는 글자를 코드 포인트로 센다.
    - DOCX는 HWPX로 바꾼 것을 고친다. 문단 나누기·합치기, 서식, 표 모양, 머리말·각주를 눌러서 고치기는 없다.
    - 문서 17개에서 한 글자를 고쳐 저장하고 한글 PDF로 비교했다. 쪽 수가 같고 고친 쪽 말고는 화소까지 같았다. 화면(rhwp)의 쪽 수는 고친 뒤 늘 수 있다(103 → 105, 한글은 103).
-8. 휴대폰(2026-12-30, `app.js`의 `readFile()`): 폰의 파일 선택 창은 MIME으로 걸러 HWP가 막힐 수 있어, 터치 기기에서는 `accept`를 뺀다. 확장자 없는 이름은 파일 내용으로 형식을 정한다. 카카오톡 인앱 브라우저는 파일 선택이 안 되어(사용자 확인) 외부 브라우저로 여는 링크를 보여 준다. 실제 폰에서는 아직 시험하지 않았다.
+8. 휴대폰(2026-12-30, `app.js`의 `readFile()`): 폰의 파일 선택 창은 MIME으로 걸러 HWP가 막힐 수 있어, 터치 기기에서는 `accept`를 뺀다. 확장자 없는 이름은 파일 내용으로 형식을 정한다. 카카오톡 인앱 브라우저는 파일 선택이 안 되어(사용자 확인) 외부 브라우저로 여는 링크를 보여 준다. 카카오톡 링크는 실제 폰에서 확인했다. kordoc이 감추는 실제 오류는 `build.mjs`의 `showErrors`가 문구 뒤에 붙인다.
 9. **번들 크기**: `dist/worker.js`가 약 6.8MB(gzip 약 2MB)다. 대부분 kordoc 본체다.
 10. `detectFormat()`은 DOCX를 `hwpx`로 표시한다. 형식은 `parse()` 결과의 `fileType`을 쓴다.
 

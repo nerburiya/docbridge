@@ -568,6 +568,19 @@ for (const sample of samples) {
   await writeFile(file, "HWP가 아닌 글");
   await (await phone.$("#file")).uploadFile(file);
   check(await phone.waitForFunction(() => document.getElementById("toast").textContent.includes("파일만 열 수"), { timeout: 5000 }).then(() => true, () => false), "another kind of file is refused");
+  const broken = await readFile(path.join(root, "samples", "textbox-nested.hwp"));
+  broken.fill(0xff, 64, 128);
+  await writeFile(path.join(out, "깨짐.hwp"), broken);
+  await (await phone.$("#file")).uploadFile(path.join(out, "깨짐.hwp"));
+  check(await phone.waitForFunction(() => /오류가 발생했습니다: \w*Error: ./.test(document.getElementById("toast").textContent), { timeout: 5000 }).then(() => true, () => false), "an unexpected error tells its cause");
+  // A GIF is a picture kordoc wants to convert with a package the browser build does not have
+  const zip = unzipSync(await readFile(path.join(root, "samples", "pictures.hwpx")));
+  const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
+  for (const n of Object.keys(zip)) if (n.startsWith("BinData/")) zip[n] = gif;
+  await writeFile(path.join(out, "gif.hwpx"), zipSync(zip));
+  await (await phone.$("#file")).uploadFile(path.join(out, "gif.hwpx"));
+  check(await phone.waitForFunction(() => document.getElementById("docname").textContent === "gif.hwpx" && document.getElementById("busy").hidden, { timeout: 30000 }).then(() => true, () => false), "a document with GIF pictures opens");
+  check(!(await phone.$eval("#warnings", (w) => w.textContent)).includes("sharp"), "no word about a missing package");
   await phone.close();
 }
 check(await page.$eval("#file", (i) => i.accept) === ".hwp,.hwpx,.docx" && await page.$eval("#inapp", (p) => p.hidden), "a PC still filters by extension");

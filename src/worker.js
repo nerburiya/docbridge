@@ -29,6 +29,8 @@ const now = () => performance.now();
 async function reread(bytes) {
   const r = await parse(ab(withoutPrompts(bytes)), { layoutTables: "keep", keepTrailingEmptyCols: true });
   if (!r.success) throw new Error(r.error || "다시 읽기 실패");
+  // GIF and the like stay as they are, which every format here can hold; kordoc would rather make them PNG with sharp
+  r.warnings = r.warnings?.filter((w) => !/'sharp'/.test(w.message));
   if (r.fileType === "docx") runsOrWarn(bytes, r);
   return r;
 }

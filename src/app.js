@@ -35,7 +35,7 @@ let toastTimer;
 function toast(msg) {
   const t = $("toast");
   t.textContent = msg; t.hidden = false;
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), 4000);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), Math.max(4000, msg.length * 120));
 }
 const busy = (on, text = "변환 중…") => { $("busy").hidden = !on; $("busytext").textContent = text; };
 const tabByKey = (k) => (k === "other" ? state.doc?.other : state.doc?.tabs.find((t) => t.key === k));

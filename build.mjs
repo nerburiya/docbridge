@@ -7,7 +7,7 @@
 
 import * as esbuild from "esbuild";
 import { createRequire, builtinModules } from "node:module";
-import { cp, mkdir, rm } from "node:fs/promises";
+import { cp, mkdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -41,7 +41,28 @@ const nodeShim = {
       if (!BUILTINS.has(id) && !BUILTINS.has(id.split("/")[0])) return;
       return { path: REAL[id] || STUB };
     });
-    b.onResolve({ filter: LEFT_OUT }, () => ({ path: STUB }));
+    // import() of a package that is not installed must fail: kordoc then goes on without it.
+    // The stub would pass for the real sharp and break every document whose pictures kordoc wants to convert.
+    b.onResolve({ filter: LEFT_OUT }, (args) => (args.kind === "dynamic-import" ? { path: args.path, namespace: "missing" } : { path: STUB }));
+    b.onLoad({ filter: /.*/, namespace: "missing" }, (args) => ({ contents: `module.exports = null; throw new Error(${JSON.stringify(`${args.path} is not in the browser build`)});` }));
+  },
+};
+
+// kordoc hides unexpected errors behind one sentence so that a server does not leak its paths.
+// Here everything stays in the browser, and without the cause a report from a phone says nothing.
+const HIDDEN = 'return "문서 처리 중 오류가 발생했습니다";';
+const showErrors = {
+  name: "show-errors",
+  setup(b) {
+    let found;
+    b.onStart(() => { found = false; });
+    b.onLoad({ filter: /kordoc[\\/]dist[\\/]chunk-[^\\/]*\.js$/ }, async ({ path: file }) => {
+      const code = await readFile(file, "utf8");
+      if (!code.includes(HIDDEN)) return;
+      found = true;
+      return { contents: code.replace(HIDDEN, "return `문서 처리 중 오류가 발생했습니다: ${err}`;"), loader: "js" };
+    });
+    b.onEnd(() => (found ? undefined : { errors: [{ text: "kordoc sanitizeError() has changed, see show-errors in build.mjs" }] }));
   },
 };
 
@@ -71,7 +92,7 @@ const workerOpts = {
   ...common,
   entryPoints: [path.join(root, "src/worker.js")],
   outfile: path.join(dist, "worker.js"),
-  plugins: [nodeShim],
+  plugins: [nodeShim, showErrors],
   inject: [path.join(root, "shims/globals.js")],
   define: { global: "globalThis" },
 };

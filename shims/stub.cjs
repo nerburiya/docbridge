@@ -6,6 +6,7 @@ const handler = {
   get(_t, prop) {
     if (prop === "__esModule") return false;
     if (prop === "default") return proxy;
+    if (prop === "then") return undefined; // or await takes the stub for a promise
     if (prop === "promises") return proxy;
     if (prop === "constants") return {};
     if (prop === "platform") return "browser";
