@@ -631,6 +631,9 @@ check(await page.$eval("#file", (i) => i.accept) === ".hwp,.hwpx,.docx" && await
   check((back.match(/<hp:pic (?:(?!<\/hp:pic>)[\s\S])*?<hp:lineShape color="#1010B5" width="85"/g) || []).length === 10, "picture borders come back from DOCX");
   const borders = (xml) => (xml.match(/<a:ln w="10795">[\s\S]*?1010B5/g) || []).length;
   check(sizes(plain) && sizes(odd) === sizes(plain), `pictures keep their size on the page: ${sizes(odd)}`);
+  const spaced = await drawn((x) => x.replace(/<\/hp:pic>/g, "</hp:pic><hp:t> </hp:t>"));
+  const thin = spaced.split("<w:p>").filter((p) => /w:line="20" w:lineRule="exact"/.test(p));
+  check(thin.length && !thin.some((p) => /<w:t[ >]/.test(p.split("</w:p>")[0])), `spaces after a picture leave no line of their own (${thin.length} thin paragraphs)`);
   check(borders(odd) === 10 && borders(over) === 10 && over.includes("<wp:anchor") && !borders(plain), `picture borders: ${borders(odd)} in the text, ${borders(over)} behind it`);
 }
 

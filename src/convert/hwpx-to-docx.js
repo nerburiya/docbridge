@@ -409,6 +409,7 @@ function readParas(list, ctx) {
     if (objects) for (const b of out.slice(start)) if (b.kind === "p" && b.seg === seg) {
       b.seg = undefined;
       b.thin = !b.runs.some((r) => r.text.trim() || r.note || r.field || r.pic);
+      if (b.thin) b.runs = b.runs.filter(holds); // spaces left around the object: rhwp gives them a full line
     }
     out.push(...below);
     // A paragraph that starts with a table or picture passes its page break on
