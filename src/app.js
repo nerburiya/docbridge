@@ -53,6 +53,7 @@ const hasPages = (tab) => /^hwpx?$/.test(tab.ext) && !!tab.bytes;
 let pagesWorker = null; // started on first use
 let pagesRun = 0;       // a newer view makes older answers void
 let pagesSeen = [];
+let overlay = null;     // both documents over each other: { l, r, pages, at }
 let opened = null;      // the pages on screen: { tab, worker, imgs, lay }
 // WASM may be broken after an error, and a failed download is worth another try
 function dropPagesWorker(w) { if (pagesWorker === w) pagesWorker = null; w.stop(); }
@@ -94,10 +95,12 @@ async function drawPages(el, getBytes, meanwhile, onFail, right = false) {
   // As pictures: nothing inside a document's SVG can run or load
   const imgs = [];
   // ponytail: drawn pages stay in memory, drop far ones if very long documents get heavy
-  const draw = async (i) => {
+  const draw = (i) => {
     const img = imgs[i];
-    if (!img || img.dataset.drawn) return;
-    img.dataset.drawn = "1";
+    if (img && !img.dataset.drawn) { img.dataset.drawn = "1"; img.drawing = paint(img, i); }
+    return img?.drawing;
+  };
+  const paint = async (img, i) => {
     try {
       const svg = await mine.call("page", { i, right });
       if (run !== pagesRun) return;
@@ -122,7 +125,7 @@ async function drawPages(el, getBytes, meanwhile, onFail, right = false) {
     });
   };
   lay(pages);
-  return { worker: mine, imgs, lay };
+  return { worker: mine, imgs, lay, draw };
 }
 
 for (const view of ["blocks", "pages"]) $(`view-${view}`).addEventListener("click", () => { state.view = view; showSingle(); });
@@ -455,27 +458,94 @@ async function comparePages(a, b) {
     showCompare();
     toast(`쪽 모양을 그리지 못해 차이 보기로 보여 줍니다: ${e.message}`);
   };
-  const run = pagesRun, counts = [];
+  const run = pagesRun, over = state.compareView === "over", sides = [];
   $("paneR").innerHTML = "";
   for (const [el, tab, right] of [["paneL", a, false], ["paneR", b, true]]) { // the first one closes what was open
     const drawn = await drawPages($(el), () => pageBytes(tab), "차이 보기", fail, right);
     if (!drawn || run !== pagesRun) return;
-    counts.push(`${drawn.imgs.length}쪽`);
+    sides.push(drawn);
   }
+  if (over) layOver(sides);
   $("cmpnote").textContent = [
-    `왼쪽 ${counts[0]}, 오른쪽 ${counts[1]}`,
+    `왼쪽 ${sides[0].imgs.length}쪽, 오른쪽 ${sides[1].imgs.length}쪽`,
     [a, b].some((t) => t.ext === "docx") && "DOCX는 HWPX로 바꾼 모양이라 쪽 나눔이 Word와 조금 다를 수 있습니다",
-    "달라진 곳은 \"차이 보기\"에서 표시합니다",
+    over ? "같은 번호의 쪽끼리 흑백으로 겹칩니다. 조금만 밀려도 색이 보입니다" : "달라진 곳은 \"겹쳐 보기\"와 \"차이 보기\"에서 표시합니다",
   ].filter(Boolean).join(" · ");
 }
-for (const view of ["blocks", "pages"]) $(`cmp-${view}`).addEventListener("click", () => { state.compareView = view; showCompare(); });
+
+// Each page of the left document with the one of the same number on the right laid over it; the style sheet colours them
+// ponytail: by page number, so a page more on one side sets all after it apart; pair pages by their text if that gets in the way
+function layOver([l, r]) {
+  const pages = Array.from({ length: Math.max(l.imgs.length, r.imgs.length) }, (_, i) => {
+    const page = document.createElement("div");
+    page.className = "over";
+    for (const [side, img] of [["l", l.imgs[i]], ["r", r.imgs[i]]]) if (img) {
+      const s = document.createElement("span");
+      s.className = side;
+      s.append(img);
+      page.append(s);
+    }
+    return page;
+  });
+  $("paneL").replaceChildren(...pages);
+  overlay = { l, r, pages, at: -1 };
+  $("next").disabled = false;
+}
+
+// At half size, so that the smoothing of edges does not count
+async function looksSame(a, b) {
+  if (!a || !b || a.width !== b.width || a.height !== b.height) return false;
+  const w = a.width >> 1, h = a.height >> 1;
+  const [x, y] = await Promise.all([a, b].map(async (img) => {
+    await img.decode();
+    const c = new OffscreenCanvas(w, h).getContext("2d", { willReadFrequently: true });
+    c.fillStyle = "#fff"; c.fillRect(0, 0, w, h); c.drawImage(img, 0, 0, w, h);
+    return c.getImageData(0, 0, w, h).data;
+  }));
+  let far = 0;
+  for (let i = 0; i < x.length; i++) if (Math.abs(x[i] - y[i]) > 60 && ++far > 3) return false;
+  return true;
+}
+
+// Pages are drawn as the search gets to them
+async function nextOver() {
+  const { l, r, pages, at } = overlay, run = pagesRun;
+  $("next").disabled = true;
+  try {
+    for (let n = 1; n <= pages.length; n++) {
+      const i = (at + n) % pages.length;
+      if (n > 3) busy(true, `모양이 다른 쪽을 찾는 중… ${i + 1}/${pages.length}쪽`);
+      await Promise.all([l.draw(i), r.draw(i)]);
+      if (run !== pagesRun) return;
+      const same = await looksSame(l.imgs[i], r.imgs[i]);
+      if (run !== pagesRun) return;
+      if (same) continue;
+      overlay.at = i;
+      $("paneL").scrollTop = pages[i].offsetTop;
+      return;
+    }
+    toast("모양이 다른 쪽이 없습니다");
+  } catch (e) {
+    if (run === pagesRun) toast(`쪽을 견주지 못했습니다: ${e.message}`);
+  } finally {
+    busy(false);
+    if (run === pagesRun) $("next").disabled = false;
+  }
+}
+for (const view of ["blocks", "pages", "over"]) $(`cmp-${view}`).addEventListener("click", () => { state.compareView = view; showCompare(); });
 
 async function showCompare() {
   releaseUrls();
-  const a = $("left").value, b = $("right").value, run = pagesRun, pages = state.compareView === "pages" && !!a && !!b;
+  const a = $("left").value, b = $("right").value, run = pagesRun, pages = state.compareView !== "blocks" && !!a && !!b, over = pages && state.compareView === "over";
   $("cmp-blocks").classList.toggle("on", !pages);
-  $("cmp-pages").classList.toggle("on", pages);
-  $("next").hidden = $("legend").hidden = pages;
+  $("cmp-pages").classList.toggle("on", pages && !over);
+  $("cmp-over").classList.toggle("on", over);
+  $("next").hidden = pages && !over;
+  $("next").disabled = true;
+  $("legend").hidden = pages;
+  $("legendover").hidden = !over;
+  $("paneR").hidden = over;
+  document.querySelector(".split").classList.toggle("one", over);
   $("cmpnote").hidden = !pages;
   $("cmpnote").textContent = "";
   for (const el of ["paneL", "paneR"]) { $(el).classList.toggle("pages", pages); $(el).scrollTop = 0; }
@@ -502,7 +572,7 @@ async function showCompare() {
       placeIn("paneL", p.a)?.classList.add(p.type);
       placeIn("paneR", p.b)?.classList.add(p.type);
     }
-    $("next").disabled = !(s.modified + s.removed + s.added);
+    if (!over) $("next").disabled = !(s.modified + s.removed + s.added);
   } catch (e) { toast(e.message); }
 }
 
@@ -510,6 +580,7 @@ $("left").addEventListener("change", showCompare);
 $("right").addEventListener("change", showCompare);
 
 $("next").addEventListener("click", () => {
+  if (state.compareView === "over") return nextOver();
   const changes = (state.diff?.pairs || []).filter((p) => p.type !== "unchanged");
   if (!changes.length) return;
   state.diffCursor = (state.diffCursor + 1) % changes.length;

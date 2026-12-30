@@ -334,6 +334,12 @@ for (const sample of samples) {
     });
     check(drawn && synced && note.includes("Word와 조금") === !sample.endsWith(".hwp") && await page.$eval("#next", (b) => !b.offsetParent), `compare as pages: ${note}, scrolled together (${synced})`);
     if (shots) await page.screenshot({ path: path.join(out, `${sample}-compare-pages.png`) });
+    // Over each other: the first page is there in both colours, and none but one pane is shown
+    await page.click("#cmp-over");
+    await page.waitForFunction(() => { const i = document.querySelectorAll(".over:first-child img"); return i.length === 2 && [...i].every((x) => x.naturalWidth); }, { timeout: 60000 }).catch(() => {});
+    const laid = await page.evaluate(() => { const [a, b] = [...document.querySelectorAll(".over:first-child img")].map((i) => i.getBoundingClientRect()); return !!b && a.x === b.x && a.y === b.y && a.width > 100 && !document.getElementById("paneR").offsetParent && !document.getElementById("next").disabled; });
+    check(laid, "compare over each other: first pages in one place");
+    if (shots) await page.screenshot({ path: path.join(out, `${sample}-compare-over.png`) });
     await page.click("#cmp-blocks");
     await page.waitForFunction(() => document.querySelectorAll("#stats .chip").length === 4 && !document.querySelector("#compare .pages"), { timeout: 30000 });
   }
@@ -376,6 +382,28 @@ for (const sample of samples) {
       check(seen, "next difference: the changed place is in view on both sides");
     }
     const got = await page.evaluate(() => ({ stats: document.getElementById("stats").innerText.replace(/\s+/g, " "), right: document.getElementById("right").selectedOptions[0].text, cells: [...document.querySelectorAll(".paper .modified")].map((e) => e.innerText.trim()).join("|") }));
+    if (sample === "tables.docx") { // the changed cell shows in both colours, and the next difference finds its page; none with itself
+      const next = async () => {
+        await page.$eval("#toast", (t) => { t.hidden = true; });
+        await page.waitForFunction(() => document.querySelector(".over") && !document.getElementById("next").disabled, { timeout: 60000 });
+        await page.click("#next");
+        await page.waitForFunction(() => !document.getElementById("next").disabled, { timeout: 60000 });
+        return page.$eval("#toast", (t) => (t.hidden ? "" : t.textContent));
+      };
+      await page.click("#cmp-over");
+      const differs = await next(), box = await (await page.$("#paneL")).screenshot({ encoding: "base64" });
+      const ink = await page.evaluate(async (b64) => {
+        const img = await createImageBitmap(await (await fetch(`data:image/png;base64,${b64}`)).blob()), c = new OffscreenCanvas(img.width, img.height).getContext("2d");
+        c.drawImage(img, 0, 0);
+        const d = c.getImageData(0, 0, img.width, img.height).data, n = { red: 0, blue: 0, black: 0 };
+        for (let i = 0; i < d.length; i += 4) { const [r, g, b] = d.subarray(i, i + 3); if (r > 150 && b < 90) n.red++; else if (b > 150 && r < 90) n.blue++; else if (r + g + b < 120) n.black++; }
+        return n;
+      }, box);
+      if (shots) await page.screenshot({ path: path.join(out, "tables-over.png") });
+      await page.select("#right", "original");
+      const alike = await next();
+      check(!differs && ink.red > 5 && ink.blue > 5 && ink.black > 50 && alike.includes("없습니다"), `over each other: changed cell ${JSON.stringify(ink)}, with itself "${alike}"`);
+    }
     check(got.stats.includes(want) && got.right === path.basename(file) && got.cells === cells, `compare with ${got.right}: ${got.stats}, marked "${got.cells}"`);
   }
 
