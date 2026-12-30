@@ -161,7 +161,7 @@ const drawable = new WeakMap(); // tab -> HWPX bytes
 async function pagesOf(key) {
   const tab = current?.tabs.get(key);
   if (tab?.ext !== "docx" || !tab.bytes) throw new Error("이 형식은 쪽 모양을 그릴 수 없습니다");
-  if (!drawable.has(tab)) drawable.set(tab, (await docxToHwpx(tab.bytes)).data);
+  if (!drawable.has(tab)) drawable.set(tab, (await docxToHwpx(tab.bytes, { preview: true })).data);
   return drawable.get(tab);
 }
 

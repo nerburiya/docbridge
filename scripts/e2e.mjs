@@ -265,6 +265,15 @@ for (const sample of samples) {
       });
       const want = t.key === "original" ? { "licbyl-18010101.hwpx": 6, "sections.hwpx": 7, "tabs.hwpx": 1, "pictures.hwpx": 1 }[sample] : undefined; // pages in Hangul
       check(!p.error && p.ink > 0 && (want ? p.n === want : p.n > 0) && p.drawn <= 3 && (sample !== "sections.hwpx" || t.key !== "original" || p.wide === 5), `tab ${t.label}: page view ${p.error || `${p.n} pages, ${p.drawn} drawn, ${p.ink} dots`}`);
+      if (sample === "textbox-nested.hwpx" && t.key === "docx") { // tables in a table in a text box: drawn, and nothing over each other
+        const rows = await page.$eval("#pane img", async (img) => {
+          const at = new Map();
+          for (const e of new DOMParser().parseFromString(await (await fetch(img.src)).text(), "image/svg+xml").querySelectorAll("text")) { const y = Math.round(e.getAttribute("y")); at.set(y, (at.get(y) || "") + e.textContent.trim()); }
+          return [...at].sort((x, y) => x[0] - y[0]).map((x) => x[1]);
+        });
+        const order = ["글상자첫문단안내", "가람나래", "협조의견란", "결재비고사항", "글상자끝문단안내", "글상자뒤본문"].map((x) => rows.findIndex((row) => row.includes(x)));
+        check(order.every((v, i) => v > (order[i - 1] ?? -1)), `tab ${t.label}: tables inside a text box drawn in order (${order})`);
+      }
       if (p.n > 3) {
         await page.$eval("#pane", (el) => { el.scrollTop = el.scrollHeight; });
         check(await page.waitForFunction(() => [...document.querySelectorAll("#pane img")].at(-1).naturalWidth, { timeout: 10000 }).then(() => true, () => false), `tab ${t.label}: last page drawn after scrolling`);

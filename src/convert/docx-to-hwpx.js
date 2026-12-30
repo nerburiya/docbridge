@@ -1132,9 +1132,19 @@ class Pictures {
     const place = `<hp:sz width="${w}" widthRelTo="ABSOLUTE" height="${h}" heightRelTo="ABSOLUTE" protect="0"/><hp:pos ${pos}/><hp:outMargin left="${dl}" right="${dr}" top="${dt}" bottom="${db}"/>`;
     const wrap = a?.wrap || "TOP_AND_BOTTOM";
     const scaled = (p) => ({ ...p, box: p.box?.map((v) => v * fit), pts: p.pts?.map((q) => q.map((v) => v * fit)) });
+    if (this.preview && !img.parts && !img.pts && !img.ellipse && !img.rot && img.blocks?.some((b) => b.kind !== "p")) return this.cell(img, w, h, wrap, place, head);
     if (!img.parts) return this.part({ ...scaled(img), x: 0, y: 0, w, h }, this.attrs(a ? this.seq + 1 : 0, wrap, 0), place, head);
     const inside = img.parts.map((p) => this.part({ ...scaled(p), x: p.x * fit, y: p.y * fit, w: p.w * fit, h: p.h * fit }, this.attrs(0, wrap, 1), "", head)).join("");
     return `<hp:container ${this.attrs(a ? this.seq + 1 : 0, wrap, 0)}>${frame({ x: 0, y: 0, w, h })}${inside}${place}</hp:container>`;
+  }
+  // A text box as a table of one cell, for the page view only: in the tables of a text box rhwp leaves out the
+  // tables inside and gets the heights wrong. Round corners and gradients are lost
+  cell(p, w, h, wrap, place, head) {
+    const [il, ir, it, ib] = p.inset.map(Math.round), edge = p.line && { type: "single", sz: p.lineW * 0.08, color: p.line };
+    const fill = head.fill({ left: edge, right: edge, top: edge, bottom: edge }, p.fill);
+    return `<hp:tbl ${this.attrs(p.anchor ? this.seq + 1 : 0, wrap, 0).replace("PICTURE", "TABLE")} pageBreak="NONE" repeatHeader="0" rowCnt="1" colCnt="1" cellSpacing="0" borderFillIDRef="${fill}" noShading="0">${place}<hp:inMargin left="0" right="0" top="0" bottom="0"/>`
+      + `<hp:tr><hp:tc name="" header="0" hasMargin="1" protect="0" editable="1" dirty="0" borderFillIDRef="${fill}">${subList(writeBlocks(p.blocks, head, Math.max(w - il - ir, 1000)), `vertAlign="${p.vAlign}" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0"`)}`
+      + `<hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="${w}" height="${h}"/><hp:cellMargin left="${il}" right="${ir}" top="${it}" bottom="${ib}"/></hp:tc></hp:tr></hp:tbl>`;
   }
   attrs(z, wrap, level) {
     const n = 2000000 + ++this.seq;
@@ -1365,13 +1375,14 @@ function writeSection(s, skeleton, head, carried, bare) {
   return writeBlocks(s.blocks.length ? s.blocks : [emptyPara()], head, bodyW, secPr);
 }
 
-export async function docxToHwpx(bytes) {
+export async function docxToHwpx(bytes, { preview } = {}) { // preview: only to be drawn by rhwp
   const doc = readDocx(bytes);
   const z = unzipSync(new Uint8Array(await markdownToHwpx("x")));
   const head = new Header(strFromU8(z["Contents/header.xml"]));
   const sec = strFromU8(z["Contents/section0.xml"]);
 
   head.pics = new Pictures(doc.file);
+  head.pics.preview = preview;
   const skeleton = /<hp:secPr[\s\S]*?<\/hp:secPr>(?:<hp:ctrl>[\s\S]*?<\/hp:ctrl>)?/.exec(sec)[0]
     .replace(/ tabStop="\d+"/, ` tabStop="${doc.tabStep * HU * 2}" tabStopVal="${doc.tabStep * HU}" tabStopUnit="HWPUNIT"`);
   const carried = new Set(); // headers and footers Hangul would go on using
