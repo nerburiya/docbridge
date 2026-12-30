@@ -88,8 +88,11 @@ main { flex: 1; min-height: 0; width: 100%; padding: 0 20px; }
 .facts li { display: grid; gap: 4px; align-content: start; padding-top: 12px; border-top: 2px solid var(--accent); word-break: keep-all; }
 .facts strong { font-size: 15px; }
 .facts span { font-size: 13px; color: var(--muted); }
-#guide { margin: 52px 0 -8px; font-size: 22px; letter-spacing: -0.03em; }
-.limits { margin: 28px 0 0; font-size: 13px; word-break: keep-all; }
+.guide { margin-top: 40px; padding: 28px; border-radius: 20px; border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent); background: color-mix(in srgb, var(--accent) 10%, var(--card)); }
+.guide h3 { margin: 0; font-size: 22px; letter-spacing: -0.03em; color: var(--accent); }
+.guide .facts { margin-top: 20px; }
+.guide .facts li { border-top: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); }
+.limits { margin: 24px 0 0; font-size: 13px; word-break: keep-all; }
 
 /* An open document fills the window; only the paper scrolls */
 body:has(#doc:not([hidden])) { height: 100vh; height: 100dvh; }
@@ -192,6 +195,7 @@ body:has(#doc:not([hidden])) .foot { display: none; }
   .split .paper { padding: 18px; max-height: 70vh; }
   .stats { margin-left: 0; }
   .facts { grid-template-columns: 1fr; gap: 14px; }
+  .guide { padding: 22px 18px; }
   .flow { gap: 6px; }
   .flow span { width: 52px; height: 66px; font-size: 12px; }
 }
