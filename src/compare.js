@@ -12,15 +12,19 @@ import { plainEmoji } from "./convert/docx-to-hwpx.js";
 const MARKER = /^\s*(?:[•●■□]\s+(?=\d+[.)]))?([-*•·▪◦○●■□※\ue000-\uf8ff]|\d+[.)]|[가-하][.)]|[①-⑳])\s+/;
 // kordoc writes links as [text](address) into the text of some formats only. An address the text does not
 // show stays in, so that a changed or lost one is a difference.
+// In headers and footers from HWP and HWPX the pictures are named in the text; they are compared as pictures
+const PICTURE = /\s*!\[image\]\([^()]*\)\s*/g;
 const LINK = /\[((?:[^[\]]|\[[^[\]]*\])*)\]\((\S*?)\)/g;
 function lines(blocks, names, at, out = []) {
   const put = (t, i) => {
-    t = plainEmoji(plainGlyphs(t || "")).replace(/\\\$/g, "$").replace(/<\/?(su[bp]|u)>/g, "").replace(LINK, (all, text, to) => (to[0] === "#" || text.includes(to.replace(/^mailto:/, "")) ? text : all)).replace(MARKER, "").trim(); // kordoc writes <sup> from HWP 5 only
+    t = plainEmoji(plainGlyphs(t || "")).replace(PICTURE, " ").replace(/\\\$/g, "$").replace(/<\/?(su[bp]|u)>/g, "").replace(LINK, (all, text, to) => (to[0] === "#" || text.includes(to.replace(/^mailto:/, "")) ? text : all)).replace(MARKER, "").trim(); // kordoc writes <sup> from HWP 5 only
     if (t) out.push({ e: { type: "paragraph", text: t }, i });
   };
   blocks.forEach((b, k) => {
     const i = at ?? `${k}`;
-    if (b.type === "table" && b.table) {
+    if (b.story) { // the table of a header or footer in DOCX, as kordoc reads it from the other formats
+      for (const row of b.table.cells) put(row.map((c) => (c.text || "").replace(/\s*\n\s*/g, " ").trim()).filter(Boolean).join(" / "), i);
+    } else if (b.type === "table" && b.table) {
       const table = at === undefined ? k : `${at}.${k}`;
       if (!b.table.captionBelow) put(b.table.caption, i);
       b.table.cells.forEach((row, r) => row.forEach((c, col) => {

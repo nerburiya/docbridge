@@ -1505,4 +1505,24 @@ function fillCells(doc, blocks, images) {
     have.set(b.text, have.get(b.text) - 1);
     blocks.splice(i, 1);
   }
+  fillStories(doc, blocks, picture);
+}
+
+// Headers and footers. From HWP and HWPX kordoc reads their tables as lines of text and puts their pictures at the
+// end of the document, each file once; from DOCX it keeps the tables and leaves the pictures out. Mark such tables
+// for the comparison (story) and add the pictures in the same place
+function fillStories(doc, blocks, picture) {
+  const stories = doc.sections.flatMap((s) => s.hf);
+  const say = (t) => squash(linkText(t)), all = (own) => parasIn([own]).map(ownText).join("");
+  for (const { kind, blocks: own } of stories) for (const t of own.filter((b) => b.kind === "tbl")) {
+    const same = (b) => b.table && !b.story && b.table.rows === t.rows.length && b.table.cells.flat().map((c) => say(c.text)).join("") === all(t);
+    const b = kind === "header" ? blocks.find(same) : blocks.findLast(same); // headers come first, footers last
+    if (b) b.story = true;
+  }
+  const shown = new Set();
+  (function see(bs) { for (const b of bs) { if (b.type === "image") shown.add(b.text); b.table?.cells.flat().forEach((c) => see(c.blocks || [])); see(b.children || []); } })(blocks);
+  for (const f of stories.flatMap((s) => filesIn(s.blocks, true))) {
+    const b = picture(f);
+    if (b.imageData.data && !shown.has(b.text)) { shown.add(b.text); blocks.push(b); }
+  }
 }

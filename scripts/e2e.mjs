@@ -10,13 +10,15 @@ import http from "node:http";
 import { readFile, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
+import * as shim from "../shims/zlib.js";
 import { fileURLToPath } from "node:url";
 import puppeteer from "puppeteer-core";
 import { parse, validateHwpx } from "kordoc";
 import { unzipSync, zipSync, strFromU8, strToU8 } from "fflate";
 import { compareBlocks } from "../src/compare.js";
 import { hwpxToDocx } from "../src/convert/hwpx-to-docx.js";
-import { docxToHwpx } from "../src/convert/docx-to-hwpx.js";
+import { applyDocxRuns, docxToHwpx } from "../src/convert/docx-to-hwpx.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dist = path.join(root, "dist");
@@ -624,6 +626,39 @@ check(await page.$eval("#file", (i) => i.accept) === ".hwp,.hwpx,.docx" && await
   const borders = (xml) => (xml.match(/<a:ln w="10795">[\s\S]*?1010B5/g) || []).length;
   check(sizes(plain) && sizes(odd) === sizes(plain), `pictures keep their size on the page: ${sizes(odd)}`);
   check(borders(odd) === 10 && borders(over) === 10 && over.includes("<wp:anchor") && !borders(plain), `picture borders: ${borders(odd)} in the text, ${borders(over)} behind it`);
+}
+
+// A footer with a table and a picture: read differently from each format, yet no difference; real changes are found
+{
+  const R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships", rels = (x) => strToU8(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${x}</Relationships>`);
+  const png = (px) => Buffer.from(px, "base64");
+  const dot = png("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="), gif = png("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7");
+  const p = (x) => `<w:p>${x}</w:p>`, t = (x) => `<w:r><w:t xml:space="preserve">${x}</w:t></w:r>`, cell = (x) => `<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>${x}</w:tc>`;
+  const pic = `<w:r><w:drawing><wp:inline><wp:extent cx="228600" cy="142875"/><a:graphic><a:graphicData uri="p"><pic:pic><pic:blipFill><a:blip r:embed="rId1"/></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="228600" cy="142875"/></a:xfrm></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
+  const make = (name, media) => zipSync({
+    "[Content_Types].xml": strToU8('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>'),
+    "word/document.xml": strToU8(`<w:document xmlns:w="w" xmlns:r="${R}"><w:body>${p(t("본문"))}<w:sectPr><w:footerReference w:type="default" r:id="rId1"/></w:sectPr></w:body></w:document>`),
+    "word/_rels/document.xml.rels": rels(`<Relationship Id="rId1" Type="${R}/footer" Target="footer1.xml"/>`),
+    "word/footer1.xml": strToU8(`<w:ftr xmlns:w="w" xmlns:r="${R}" xmlns:wp="wp" xmlns:a="a" xmlns:pic="pic"><w:tbl><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr>${cell(p(pic + t(" " + name)))}${cell(p(t("첫 줄")) + p(t("둘째 줄")))}</w:tr></w:tbl>${p("")}</w:ftr>`),
+    "word/_rels/footer1.xml.rels": rels(`<Relationship Id="rId1" Type="${R}/image" Target="media/image1.${media === gif ? "gif" : "png"}"/>`),
+    [`word/media/image1.${media === gif ? "gif" : "png"}`]: media,
+  });
+  const read = async (b) => { const r = await parse(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength), { layoutTables: "keep", keepTrailingEmptyCols: true }); if (r.fileType === "docx") applyDocxRuns(b, r.blocks, r.images); return r.blocks; };
+  const docx = make("법제처", dot), was = await read(docx), hwpx = await read((await docxToHwpx(docx)).data);
+  const count = async (b) => Object.values((await compareBlocks(b, hwpx)).stats).join();
+  const got = [await count(was), await count(await read(make("법무부", dot))), await count(await read(make("법제처", gif)))];
+  check(got[0] === "3,0,0,0" && got.slice(1).every((s) => s !== got[0]), `footer table and picture: same ${got[0]}, other text ${got[1]}, other picture ${got[2]}`);
+}
+
+// The start of cut-off data, as Node's zlib gives it: compressed, stored, more than a chunk
+{
+  const long = Buffer.from(Array.from({ length: 200000 }, (_, i) => (i * 7919) % 251)), noise = Buffer.from(Array.from({ length: 9000 }, (_, i) => (Math.imul(i, 2654435761) >>> 13) & 255));
+  const opts = { finishFlush: 2 };
+  const same = [long, noise].every((d) => [0, 6].every((level) => [["deflateRawSync", "inflateRawSync"], ["deflateSync", "inflateSync"]].every(([pack, open]) => {
+    const z = zlib[pack](d, { level });
+    return [z.subarray(0, 1024), z.subarray(0, z.length - 9), z].every((c) => zlib[open](c, opts).equals(Buffer.from(shim[open](c, opts))));
+  })));
+  check(same, "browser zlib unpacks cut-off data like Node");
 }
 
 // Small corrections: they end up in a new document, and nothing else changes

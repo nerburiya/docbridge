@@ -2,7 +2,8 @@
 // This is a structural preview (text, tables, lists, images), not a page-exact
 // rendering; see CLAUDE.md "Next steps" for the rhwp-based layout view.
 
-const esc = (s) => String(s ?? "").replace(/\\\$/g, "$")
+// kordoc names the pictures of headers and footers in the text; they are shown at the end of the document
+const esc = (s) => String(s ?? "").replace(/\\\$/g, "$").replace(/!\[image\]\([^()]*\) ?/g, "")
   .replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
 function inline(b) {

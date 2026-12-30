@@ -7,16 +7,22 @@ const B = (d) => Buffer.from(d.buffer, d.byteOffset, d.byteLength);
 
 // Node's { finishFlush: Z_SYNC_FLUSH } unpacks as much as there is of cut-off data;
 // kordoc looks at the first 1 KB of a picture in an HWP file that way.
-const part = (Stream, d) => {
-  const out = [];
-  new Stream((chunk) => out.push(chunk)).push(u8(d), false);
+// Not with fflate: of a block stored without compression it gives nothing until all of it is there.
+const part = (raw, d) => {
+  const out = [], inf = new pako.Inflate({ raw });
+  inf.onData = (chunk) => out.push(chunk);
+  inf.onEnd = () => {};
+  inf.push(u8(d), constants.Z_SYNC_FLUSH);
+  if (inf.err) throw new Error(inf.msg || "inflate failed");
+  const { output, next_out: end } = inf.strm; // what did not fill a chunk
+  if (end && !inf.ended) out.push(output.slice(0, end));
   return Buffer.concat(out.map(B));
 };
 
 // Node's { info: true } also reports how many input bytes were consumed;
 // kordoc uses that to spot damaged stream tails, so this path goes through pako.
 export const inflateRawSync = (d, o) => {
-  if (o?.finishFlush === constants.Z_SYNC_FLUSH) return part(F.Inflate, d);
+  if (o?.finishFlush === constants.Z_SYNC_FLUSH) return part(true, d);
   if (o && o.info) {
     const inf = new pako.Inflate({ raw: true });
     inf.push(u8(d), true);
@@ -26,7 +32,7 @@ export const inflateRawSync = (d, o) => {
   return B(F.inflateSync(u8(d)));
 };
 export const deflateRawSync = (d, o) => B(F.deflateSync(u8(d), { level: o?.level ?? 6 }));
-export const inflateSync = (d, o) => (o?.finishFlush === constants.Z_SYNC_FLUSH ? part(F.Unzlib, d) : B(F.unzlibSync(u8(d))));
+export const inflateSync = (d, o) => (o?.finishFlush === constants.Z_SYNC_FLUSH ? part(false, d) : B(F.unzlibSync(u8(d))));
 export const deflateSync = (d, o) => B(F.zlibSync(u8(d), { level: o?.level ?? 6 }));
 export const gunzipSync = (d) => B(F.gunzipSync(u8(d)));
 export const gzipSync = (d) => B(F.gzipSync(u8(d)));
