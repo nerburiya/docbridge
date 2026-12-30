@@ -335,6 +335,34 @@ function readCtrl(ctrl, cp, ctx) {
   return out;
 }
 
+// Tables treated as letters that share a line. Word has no such tables.
+// boxes: those among text go into a text box in the line. A box cannot break over pages, stand in another box or hold
+//   notes and shapes: such tables stay on their own.
+// row: those beside each other become the cells of a table without borders
+function inLine(p, ctx) {
+  const all = kids(p, "hp:run").flatMap((r) => kids(r)), line = n(kid(kid(p, "hp:linesegarray"), "hp:lineseg"), "horzsize") || Infinity;
+  const width = (t) => n(kid(t, "hp:sz"), "width"), inside = (el) => kids(el).some((k) => NOT_IN_BOX.has(k.name) || inside(k));
+  const list = all.filter((k) => k.name === "hp:tbl" && at(kid(k, "hp:pos"), "treatAsChar") === "1" && !kid(k, "hp:caption"));
+  if (all.some((k) => k.name === "hp:t" && textOf(k).trim())) return { row: [], boxes: ctx.inBox ? [] : list.filter((t) => width(t) < line * 0.9 && n(kid(t, "hp:sz"), "height") < 20000 && !inside(t)) };
+  const alone = !all.some((k) => k.name === "hp:pic" || k.name === "hp:lineBreak" || SHAPES.has(k.name) || (k.name === "hp:tbl" && !list.includes(k)));
+  return { boxes: [], row: alone && list.length > 1 && list.reduce((sum, t) => sum + width(t), 0) <= line ? list : [] };
+}
+
+function tableRow(list, ctx) {
+  const none = { top: 0, bottom: 0, left: 0, right: 0 }, size = (t, k) => n(kid(t, "hp:sz"), k);
+  const cells = list.map((t, col) => ({ row: 0, col, colSpan: 1, rowSpan: 1, width: size(t, "width"), height: size(t, "height"), margin: none, vAlign: "BOTTOM", whole: true, blocks: [{ ...readTable(t, ctx), align: "LEFT" }] }));
+  return { kind: "tbl", margin: none, rows: 1, cols: cells.length, widths: cells.map((c) => c.width), rowH: [Math.max(...cells.map((c) => c.height))], cells };
+}
+const NOT_IN_BOX = new Set(["hp:footNote", "hp:endNote", ...SHAPES]);
+
+function tableBox(tbl, ctx) {
+  const sz = kid(tbl, "hp:sz"), om = kid(tbl, "hp:outMargin");
+  // at least 1 pt around it, or the box cuts off half of the borders; 2 pt more for the paragraph Word wants below
+  const inset = ["left", "right", "top", "bottom"].map((k) => Math.max(100, n(om, k)));
+  const w = n(sz, "width") + inset[0] + inset[1], h = n(sz, "height") + inset[2] + inset[3] + 200;
+  return { float: null, w, h, parts: [{ x: 0, y: 0, w, h, geom: "rect", inset, vAlign: "TOP", blocks: [{ ...readTable(tbl, { ...ctx, inBox: true }), align: "LEFT" }] }] };
+}
+
 // Something to see besides text
 const holds = (r) => r.note || r.field || r.shape || r.pic;
 
@@ -379,6 +407,7 @@ function readParas(list, ctx) {
       else { flush(); out.push(...blocks); }
     };
     let marker = paraMarker(pp.head, ctx);
+    const { boxes, row: abreast } = inLine(p, ctx);
     const hasText = kids(p, "hp:run").some((r) => kids(r, "hp:t").some((t) => textOf(t).trim()));
     for (const run of kids(p, "hp:run")) {
       const cp = ctx.head.chars.get(at(run, "charPrIDRef")) || {};
@@ -391,6 +420,8 @@ function readParas(list, ctx) {
         }
         else if (k.name === "hp:ctrl") cur.runs.push(...readCtrl(k, cp, ctx));
         else if (k.name === "hp:compose") cur.runs.push({ ...cp, text: plainGlyphs(at(k, "composeText") || "") });
+        else if (boxes.includes(k)) cur.runs.push({ ...cp, text: "", shape: tableBox(k, ctx) });
+        else if (abreast.includes(k)) { if (k === abreast[0]) place(k, [{ ...tableRow(abreast, ctx), align: pp.align }]); }
         else if (k.name === "hp:tbl") place(k, [{ ...readTable(k, ctx), align: pp.align }]);
         else if ((SHAPES.has(k.name) || (k.name === "hp:pic" && overText(k))) && (shape = readDrawing(k, ctx))) {
           cur.runs.push({ ...cp, text: "", shape });
@@ -738,9 +769,10 @@ function paragraph(b, ctx, width) {
   // Hangul leaves out the gap below the last line of a cell; Word cannot, so a one-line
   // paragraph at the end of a cell gets just the line height (else rows grow and forms spill).
   const seg = b.seg?.height > 0 ? b.seg : null;
-  if (b.runs.some((r) => r.shape && !r.shape.float)) { /* an exact line would cut the shape off */ }
-  // lines without the picture keep the pitch of the text, the one with it grows
-  else if (b.runs.some((r) => r.pic) && pp.lsType === "PERCENT") Object.assign(spacing, { line: Math.round(size * (pp.lsValue || 160) / 100 * 20), lineRule: LineRuleType.AT_LEAST });
+  const high = b.runs.filter((r) => r.pic || (r.shape && !r.shape.float));
+  // lines without the picture or shape keep the pitch of the text, the one with it grows
+  if (high.length && pp.lsType === "PERCENT") Object.assign(spacing, { line: Math.round(size * (pp.lsValue || 160) / 100 * 20), lineRule: LineRuleType.AT_LEAST });
+  else if (high.length) { /* an exact line would cut it off */ }
   else if (seg && b.lastInCell && seg.lines === 1) Object.assign(spacing, { line: Math.round(seg.height * TW), lineRule: LineRuleType.EXACT });
   else if (seg && pp.lsType === "PERCENT") Object.assign(spacing, { line: Math.round((seg.height + seg.gap) * TW), lineRule: LineRuleType.EXACT });
   else if (pp.lsType === "PERCENT" && pp.lsValue) Object.assign(spacing, { line: Math.round(size * pp.lsValue / 100 * 20), lineRule: LineRuleType.EXACT });
@@ -750,7 +782,7 @@ function paragraph(b, ctx, width) {
   // the font's narrow spaces make up for that; wide ones would push it onto another line. In table cells they
   // made rows higher and full pages spill over, so cells keep the narrow ones
   const room = (width - ((pp.left || 0) + (pp.right || 0)) * TW) / TW;
-  const need = textWidth(b), roomy = width === ctx.bodyW && need < ((seg?.lines ?? Math.ceil(need / room)) - 0.08) * room;
+  const need = textWidth(b) + high.reduce((sum, r) => sum + (r.pic || r.shape).w, 0), roomy = width === ctx.bodyW && need < ((seg?.lines ?? Math.ceil(need / room)) - 0.08) * room;
   return new Paragraph({
     alignment: ALIGN[pp.align], indent, spacing, tabStops: tabStops(b, width),
     heading: level ? HEADINGS[Math.min(6, level)] : undefined,
@@ -804,7 +836,7 @@ function table(t, ctx, maxW) {
         if (only) { c.blocks = [{ ...only, back }]; c.vAlign = "TOP"; }
         else if (c.blocks[0]?.kind === "p") c.blocks[0].back = back;
       }
-      const inner = children(c.blocks, ctx, Math.max(w - 200, 600), pad ? w - pad.left - pad.right : undefined);
+      const inner = children(c.blocks, ctx, c.whole ? w : Math.max(w - 200, 600), pad ? w - pad.left - pad.right : undefined);
       return new TableCell({
         children: inner.length && !(inner[inner.length - 1] instanceof Table) ? inner : [...inner, spacer()],
         columnSpan: c.colSpan > 1 ? c.colSpan : undefined,

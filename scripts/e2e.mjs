@@ -149,6 +149,22 @@ const whole = (xml) => xml.replace(/<\/w:t><\/w:r><w:r>(?:<w:rPr>(?:(?!<\/w:rPr>
   check(tops[0][0] > 0 && tops[1][0] === -tops[0][0] && tops[1][1], `a full header does not push the body: top ${tops[0][0]}, ${tops[1][0]}, back in HWPX (${tops[1][1]})`);
 }
 
+// Tables in the line: among text in a box of the line, side by side in a row without borders, wide ones on their own
+{
+  const zip = unzipSync(await readFile(path.join(root, "samples", "pictures.hwpx"))), name = "Contents/section0.xml", src = strFromU8(zip[name]), at = src.lastIndexOf("</hs:sec>");
+  const t = (x) => `<hp:t>${x}</hp:t>`, para = (x) => `<hp:p id="0" paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">${x}</hp:run><hp:linesegarray><hp:lineseg textpos="0" vertpos="0" vertsize="1000" textheight="1000" baseline="850" spacing="600" horzpos="0" horzsize="42520" flags="393216"/></hp:linesegarray></hp:p>`;
+  const tbl = (x, w) => `<hp:tbl id="0" rowCnt="1" colCnt="1" cellSpacing="0" borderFillIDRef="1"><hp:sz width="${w}" height="1900"/><hp:pos treatAsChar="1"/><hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:inMargin left="0" right="0" top="0" bottom="0"/><hp:tr><hp:tc borderFillIDRef="1"><hp:subList vertAlign="CENTER">${para(t(x))}</hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="${w}" height="1900"/></hp:tc></hp:tr></hp:tbl>`;
+  const hwpx = zipSync({ ...zip, [name]: strToU8(src.slice(0, at) + para(t("앞 글") + tbl("상자", 9000) + t("뒤 글")) + para(tbl("왼쪽", 9000) + tbl("오른쪽", 9000)) + para(t("넓은 표") + tbl("넓음", 42000)) + src.slice(at)) });
+  const { data } = await hwpxToDocx(hwpx), xml = strFromU8(unzipSync(data)["word/document.xml"]);
+  const box = /앞 글<(?:(?!앞 글|<w:p>)[\s\S])*<wp:inline (?:(?!<\/w:drawing>)[\s\S])*<w:txbxContent><w:tbl>(?:(?!<\/w:drawing>)[\s\S])*상자<(?:(?!<\/w:drawing>)[\s\S])*<\/w:drawing><\/w:r><w:r>(?:(?!<w:p>)[\s\S])*뒤 글</.test(whole(xml));
+  const row = /<w:tr>(?:(?!<\/w:tr>)[\s\S])*왼쪽<(?:(?!<w:tr>)[\s\S])*<\/w:tr><\/w:tbl>(?:(?!<w:tr>)[\s\S])*<w:tc>(?:(?!<w:tc>)[\s\S])*<w:tbl>(?:(?!<\/w:tbl>)[\s\S])*오른쪽</.test(xml);
+  const own = (xml.match(/<w:txbxContent>/g) || []).length === 1;
+  const read = async (b) => { const r = await parse(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength), { layoutTables: "keep", keepTrailingEmptyCols: true }); if (r.fileType === "docx") applyDocxRuns(b, r.blocks, r.images); return r.blocks; };
+  const a = await read(hwpx), { stats } = await compareBlocks(a, await read(data)), other = await read((await hwpxToDocx(zipSync({ ...zip, [name]: strToU8(strFromU8(unzipSync(hwpx)[name]).replace("뒤 글", "딴 글")) }))).data);
+  const same = !stats.modified && !stats.removed && !stats.added, found = (await compareBlocks(a, other)).pairs.some((d) => d.type !== "unchanged");
+  check(box && row && own && same && found, `tables in the line: in a box (${box}), side by side (${row}), a wide one apart (${own}), no differences (${same}), a change is found (${found})`);
+}
+
 // Emoji: no invisible parts Hangul would draw as boxes, and 6️⃣ in one run and one font even if Word split it
 {
   const r = (t) => `<w:r><w:t xml:space="preserve">${t}</w:t></w:r>`;

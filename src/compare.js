@@ -98,9 +98,37 @@ function joinCells(pairs) {
   return out;
 }
 
+// HWP and HWPX tell the text before a table in the line, the table and the text after it as three pieces; from DOCX,
+// where the table is in a text box, the text comes whole and then the box. Put the pieces together like that
+const bare = (x) => x.e.text?.replace(/\s+/g, "") ?? "";
+function joinAround(list, other) {
+  const have = new Set(list.map(bare));
+  for (const whole of new Set(other.map(bare))) {
+    if (!whole || have.has(whole)) continue;
+    for (let i = 0; i < list.length; i++) {
+      let text = bare(list[i]);
+      if (!text || !whole.startsWith(text)) continue;
+      const used = [], place = list[i].i, depth = place.split(".").length;
+      let apart = false; // only pieces with a table between them
+      for (let j = i + 1; j < Math.min(list.length, i + 60) && text !== whole; j++) {
+        const x = list[j];
+        if (x.i.split(".").length > depth) { apart = true; continue; }
+        if (!apart || !bare(x) || !whole.startsWith(text + bare(x))) break;
+        text += bare(x); used.push(j); apart = false;
+      }
+      if (text !== whole || !used.length) continue;
+      list[i] = { ...list[i], e: { ...list[i].e, text: other.find((x) => bare(x) === whole).e.text } };
+      for (const j of used.reverse()) list.splice(j, 1);
+      break;
+    }
+  }
+}
+
 export async function compareBlocks(a, b, look) {
   const names = await namePictures(a, b, look);
   const la = lines(a, names), lb = lines(b, names);
+  joinAround(la, lb);
+  joinAround(lb, la);
   const res = diffBlocks(la.map((x) => x.e), lb.map((x) => x.e));
   const ia = new Map(la.map((x) => [x.e, x.i])), ib = new Map(lb.map((x) => [x.e, x.i]));
   const found = joinCells(res.diffs.map((d) => ({ type: d.type, a: ia.get(d.before) ?? null, b: ib.get(d.after) ?? null })));
