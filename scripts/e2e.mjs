@@ -53,6 +53,7 @@ await mkdir(out, { recursive: true });
 const browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ["--no-sandbox"] });
 const page = await browser.newPage();
 await page.setViewport({ width: 1360, height: 900 });
+let first = true;
 const errors = [];
 page.on("pageerror", (e) => errors.push(String(e)));
 const cdp = await page.createCDPSession();
@@ -236,7 +237,12 @@ for (const sample of samples) {
   }
 
   await page.click("#mode-compare");
-  await page.waitForFunction(() => document.querySelectorAll("#stats .chip").length === 4, { timeout: 30000 });
+  if (first) { // opens as pages like the single view, until the differences are asked for
+    first = false;
+    check(await page.waitForFunction(() => document.querySelector("#paneL.pages > img")?.naturalWidth, { timeout: 60000 }).then(() => true, () => false), "comparison opens as pages");
+  }
+  await page.click("#cmp-blocks");
+  await page.waitForFunction(() => document.querySelectorAll("#stats .chip").length === 4 && !document.querySelector("#compare .pages"), { timeout: 30000 });
   const stats = await page.$eval("#stats", (s) => s.innerText.replace(/\s+/g, " "));
   check(true, `compare ${await page.$eval("#left", (s) => s.selectedOptions[0].text)} ↔ ${await page.$eval("#right", (s) => s.selectedOptions[0].text)}: ${stats}`);
   // HWP/HWPX conversions must not lose, split or join any line

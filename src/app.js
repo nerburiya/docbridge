@@ -1,7 +1,7 @@
 import { blocksHtml } from "./render/blocks-html.js";
 
 const $ = (id) => document.getElementById(id);
-const state = { doc: null, active: "original", mode: "single", view: "pages", compareView: "blocks", urls: [], diff: null, diffCursor: -1, editing: null, dirty: false };
+const state = { doc: null, active: "original", mode: "single", view: "pages", compareView: "pages", urls: [], diff: null, diffCursor: -1, editing: null, dirty: false };
 
 // ---- worker RPC -------------------------------------------------------------
 function connect(file) {
@@ -81,7 +81,7 @@ async function drawPages(el, getBytes, meanwhile, onFail, right = false) {
     dropPagesWorker(mine);
     onFail(e);
   };
-  el.innerHTML = `<p class="muted">쪽 모양을 준비하는 중… 처음 한 번은 약 12MB를 내려받습니다. 기다리는 동안 "${meanwhile}"${meanwhile === "구조" ? "로" : "으로"} 볼 수 있습니다.</p>`;
+  el.innerHTML = `<p class="muted">쪽 모양을 준비하는 중… 처음 한 번은 약 12MB를 내려받습니다. 기다리는 동안 "${meanwhile}"로 볼 수 있습니다.</p>`;
   let pages;
   try {
     const bytes = await getBytes();
@@ -452,19 +452,19 @@ async function comparePages(a, b) {
   const fail = (e) => {
     state.compareView = "blocks";
     showCompare();
-    toast(`쪽 모양을 그리지 못해 내용으로 보여 줍니다: ${e.message}`);
+    toast(`쪽 모양을 그리지 못해 차이 보기로 보여 줍니다: ${e.message}`);
   };
   const run = pagesRun, counts = [];
   $("paneR").innerHTML = "";
   for (const [el, tab, right] of [["paneL", a, false], ["paneR", b, true]]) { // the first one closes what was open
-    const drawn = await drawPages($(el), () => bytes(tab), "내용", fail, right);
+    const drawn = await drawPages($(el), () => bytes(tab), "차이 보기", fail, right);
     if (!drawn || run !== pagesRun) return;
     counts.push(`${drawn.imgs.length}쪽`);
   }
   $("cmpnote").textContent = [
     `왼쪽 ${counts[0]}, 오른쪽 ${counts[1]}`,
     [a, b].some((t) => t.ext === "docx") && "DOCX는 HWPX로 바꾼 모양이라 쪽 나눔이 Word와 조금 다를 수 있습니다",
-    "차이 표시는 \"내용\"에서 보세요",
+    "달라진 곳은 \"차이 보기\"에서 표시합니다",
   ].filter(Boolean).join(" · ");
 }
 for (const view of ["blocks", "pages"]) $(`cmp-${view}`).addEventListener("click", () => { state.compareView = view; showCompare(); });
