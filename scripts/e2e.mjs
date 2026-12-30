@@ -549,6 +549,29 @@ for (const sample of samples) {
   check(svg.includes('font-weight="bold">6\u20e3<') && !/<text[^>]* stroke=/.test(svg), "printed bold letters are drawn once");
 }
 
+// Phones: every file can be chosen, a name without extension is no obstacle, KakaoTalk's browser gets a way out
+{
+  const phone = await browser.newPage();
+  await phone.setUserAgent("Mozilla/5.0 (Linux; Android 14) Chrome/120.0 Mobile Safari/537.36 KAKAOTALK 10.0");
+  await phone.setViewport({ width: 390, height: 800, isMobile: true, hasTouch: true });
+  await phone.goto(page.url());
+  check(await phone.evaluate(() => matchMedia("(pointer: coarse)").matches && !document.querySelector("input[accept]")), "a phone offers all files");
+  check(await phone.$eval("#outside", (a) => !!a.offsetParent && a.href.startsWith("kakaotalk://web/openExternal?url=http")), "KakaoTalk is offered another browser");
+  for (const [sample, ext] of [["textbox-nested.hwp", "hwp"], ["notes.hwpx", "hwpx"], ["sample.docx", "docx"]]) {
+    const file = path.join(out, `이름만_${ext}`);
+    await writeFile(file, await readFile(path.join(root, "samples", sample)));
+    await (await phone.$("#file")).uploadFile(file);
+    const ok = await phone.waitForFunction((n) => document.getElementById("docname").textContent === n && document.getElementById("busy").hidden, { timeout: 60000 }, `이름만_${ext}.${ext}`).then(() => true, () => false);
+    check(ok, `${ext} without extension opens`);
+  }
+  const file = path.join(out, "그냥글");
+  await writeFile(file, "HWP가 아닌 글");
+  await (await phone.$("#file")).uploadFile(file);
+  check(await phone.waitForFunction(() => document.getElementById("toast").textContent.includes("파일만 열 수"), { timeout: 5000 }).then(() => true, () => false), "another kind of file is refused");
+  await phone.close();
+}
+check(await page.$eval("#file", (i) => i.accept) === ".hwp,.hwpx,.docx" && await page.$eval("#inapp", (p) => p.hidden), "a PC still filters by extension");
+
 // Small corrections: they end up in a new document, and nothing else changes
 for (const [name, word, cell] of [["sample.docx", "추", "6"], ["notes.hwpx", "둘", null], ["textbox-nested.hwp", "글", null]]) {
   console.log(`\ncorrecting ${name}`);

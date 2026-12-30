@@ -282,14 +282,32 @@ async function makeHwp(tab) {
 }
 
 // ---- open --------------------------------------------------------------------
-function readable(name) {
-  const ok = /\.(hwp|hwpx|docx)$/i.test(name);
-  if (!ok) toast("hwp, hwpx, docx 파일만 열 수 있습니다");
-  return ok;
+// Phones choose files by MIME type, and most have none for HWP: such files would be greyed out
+if (matchMedia("(pointer: coarse)").matches) for (const id of ["file", "other"]) $(id).removeAttribute("accept");
+// KakaoTalk's own browser opens no file chooser; this address makes it hand the page to the phone's browser
+if (/KAKAOTALK/i.test(navigator.userAgent)) {
+  $("inapp").hidden = false;
+  $("outside").href = "kakaotalk://web/openExternal?url=" + encodeURIComponent(location.href);
+}
+
+// Name and content of a chosen file, or null after telling why not.
+// Phone apps may hand over a file without its extension, so the content decides then.
+async function readFile(f) {
+  let bytes;
+  try { bytes = await f.arrayBuffer(); } catch {
+    toast("파일을 읽지 못했습니다. 클라우드에 있는 파일이면 기기에 내려받은 뒤 다시 여세요");
+    return null;
+  }
+  if (/\.(hwp|hwpx|docx)$/i.test(f.name)) return { name: f.name, bytes };
+  const text = new TextDecoder("latin1").decode(bytes);
+  const ext = text.startsWith("PK") ? (text.includes("Contents/content.hpf") ? "hwpx" : text.includes("word/document.xml") ? "docx" : "")
+    : /^(HWP|\xd0\xcf\x11\xe0)/.test(text) && text.includes("HWP Document File") ? "hwp" : "";
+  if (ext) return { name: `${f.name}.${ext}`, bytes };
+  toast("hwp, hwpx, docx 파일만 열 수 있습니다");
+  return null;
 }
 
 async function openFile(name, buffer, edited = false) {
-  if (!readable(name)) return;
   if (!edited && state.dirty && !confirm("고친 문서를 아직 내려받지 않았습니다. 버리고 다른 문서를 열까요?")) return;
   busy(true, `${name} 읽는 중…`);
   try {
@@ -310,15 +328,15 @@ async function openFile(name, buffer, edited = false) {
 
 for (const b of document.querySelectorAll("[data-pick]")) b.addEventListener("click", () => $(b.dataset.pick).click());
 $("file").addEventListener("change", async (e) => {
-  const f = e.target.files?.[0];
-  if (f) await openFile(f.name, await f.arrayBuffer());
+  const f = e.target.files?.[0], file = f && await readFile(f);
+  if (file) await openFile(file.name, file.bytes);
   e.target.value = "";
 });
 for (const ev of ["dragenter", "dragover"]) document.addEventListener(ev, (e) => { e.preventDefault(); $("empty").classList.add("over"); });
 for (const ev of ["dragleave", "drop"]) document.addEventListener(ev, (e) => { e.preventDefault(); $("empty").classList.remove("over"); });
 document.addEventListener("drop", async (e) => {
-  const f = e.dataTransfer?.files?.[0];
-  if (f) await openFile(f.name, await f.arrayBuffer());
+  const f = e.dataTransfer?.files?.[0], file = f && await readFile(f);
+  if (file) await openFile(file.name, file.bytes);
 });
 
 // ---- single view -------------------------------------------------------------
@@ -391,16 +409,17 @@ function buildCompareSelects() {
 $("other").addEventListener("change", async (e) => {
   const f = e.target.files?.[0], doc = state.doc;
   e.target.value = "";
-  if (!f || !readable(f.name)) return;
-  busy(true, `${f.name} 읽는 중…`);
+  const file = f && await readFile(f);
+  if (!file) return;
+  const { name, bytes } = file;
+  busy(true, `${name} 읽는 중…`);
   try {
-    const bytes = await f.arrayBuffer();
-    doc.other = await call("other", { doc: doc.id, name: f.name, bytes }, [bytes]);
+    doc.other = await call("other", { doc: doc.id, name, bytes }, [bytes]);
     if (state.doc !== doc) return;
     buildCompareSelects();
     $("left").value = "original"; $("right").value = "other";
     await showCompare();
-  } catch (err) { toast(`${f.name}: ${err.message}`); } finally { busy(false); }
+  } catch (err) { toast(`${name}: ${err.message}`); } finally { busy(false); }
 });
 
 // The block or table cell a line came from; the one around it if that is not drawn by itself
