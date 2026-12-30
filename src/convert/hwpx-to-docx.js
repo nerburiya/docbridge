@@ -411,6 +411,7 @@ function readParas(list, ctx) {
       b.seg = undefined;
       b.thin = !b.runs.some((r) => r.text.trim() || r.note || r.field || r.pic);
       if (b.thin) b.runs = b.runs.filter(holds); // spaces left around the object: rhwp gives them a full line
+      if (b.thin && !b.runs.length) out.splice(out.indexOf(b), 1); // even 1 pt each adds up and pushes the last line off the page
     }
     out.push(...below);
     // A paragraph that starts with a table or picture passes its page break on
@@ -922,6 +923,10 @@ export async function hwpxToDocx(hwpx, opts = {}) {
     const foot = s.hf.find((x) => x.kind === "footer");
     const footH = foot?.vAlign === "TOP" ? foot.blocks.at(-1)?.seg?.bottom : 0;
     const footer = page.bottom + (footH ? Math.max(0, page.footer - footH) : 0);
+    // A header that fills its area would push the body, moved up by the gap, down again. Hangul never lets it;
+    // in Word a negative margin says so
+    const up = Math.min(gap * 0.85, page.header), tall = Math.max(0, ...s.hf.filter((x) => x.kind === "header").map((x) => filled(x.blocks, w - page.left - page.right)));
+    const top = (page.top + page.header - up) * (tall <= page.header && tall > page.header - up ? -1 : 1);
     const body = children(s.blocks, ctx, ctx.bodyW);
     if (body.at(-1) instanceof Table) body.push(spacer());
     return {
@@ -932,7 +937,7 @@ export async function hwpxToDocx(hwpx, opts = {}) {
           pageNumbers: { start: s.num || undefined, formatType: NUM_FMT[s.pageNum?.fmt || s.hf.find((x) => x.fmt)?.fmt] },
           // the library swaps the sides of a landscape page itself
           size: { width: tw(page.landscape ? h : w), height: tw(page.landscape ? w : h), orientation: page.landscape ? PageOrientation.LANDSCAPE : PageOrientation.PORTRAIT },
-          margin: { top: tw(Math.max(page.top, page.top + page.header - gap * 0.85)), bottom: tw(page.bottom + Math.max(0, page.footer - gap * 0.15)), left: tw(page.left), right: tw(page.right), header: tw(page.top), footer: tw(footer), gutter: tw(page.gutter) },
+          margin: { top: tw(top), bottom: tw(page.bottom + Math.max(0, page.footer - gap * 0.15)), left: tw(page.left), right: tw(page.right), header: tw(page.top), footer: tw(footer), gutter: tw(page.gutter) },
         },
       },
       children: body,

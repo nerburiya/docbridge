@@ -133,6 +133,22 @@ const whole = (xml) => xml.replace(/<\/w:t><\/w:r><w:r>(?:<w:rPr>(?:(?!<\/w:rPr>
   check(pics.length > 0 && tight.length === pics.length, `lines of pictures only: ${tight.length} of ${pics.length} as high as the picture`);
 }
 
+// A header that fills its area must not push the body down in Word: negative top margin, and the usual one back in HWPX
+{
+  const zip = unzipSync(await readFile(path.join(root, "samples", "pictures.hwpx"))), name = "Contents/section0.xml", src = strFromU8(zip[name]);
+  const line = (size, t) => `<hp:p id="0" paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:t>${t}</hp:t></hp:run><hp:linesegarray><hp:lineseg textpos="0" vertpos="0" vertsize="${size}" textheight="${size}" baseline="850" spacing="600" horzpos="0" horzsize="42520" flags="393216"/></hp:linesegarray></hp:p>`;
+  const room = +/<hp:margin header="(\d+)"/.exec(src)[1], at = src.lastIndexOf("</hs:sec>");
+  const tops = [];
+  for (const high of [1000, room - 700]) { // with the gap of 600 below it: far from full, all but full
+    const head = `<hp:ctrl><hp:header id="1" applyPageType="BOTH"><hp:subList vertAlign="TOP">${line(high, "머리말")}</hp:subList></hp:header></hp:ctrl>`;
+    const { data } = await hwpxToDocx(zipSync({ ...zip, [name]: strToU8((src.slice(0, at) + line(1000, "본문").repeat(30) + src.slice(at)).replace("</hp:secPr>", "</hp:secPr>" + head)) }));
+    const top = +/<w:pgMar w:top="(-?\d+)"/.exec(strFromU8(unzipSync(data)["word/document.xml"]))[1];
+    const m = /<hp:margin header="(\d+)"[^>]* top="(\d+)"/.exec(strFromU8(unzipSync((await docxToHwpx(data)).data)[name]));
+    tops.push([top, Math.abs(+m[1] + +m[2] - Math.abs(top) * 5) <= 5]);
+  }
+  check(tops[0][0] > 0 && tops[1][0] === -tops[0][0] && tops[1][1], `a full header does not push the body: top ${tops[0][0]}, ${tops[1][0]}, back in HWPX (${tops[1][1]})`);
+}
+
 // Emoji: no invisible parts Hangul would draw as boxes, and 6️⃣ in one run and one font even if Word split it
 {
   const r = (t) => `<w:r><w:t xml:space="preserve">${t}</w:t></w:r>`;
@@ -658,8 +674,8 @@ check(await page.$eval("#file", (i) => i.accept) === ".hwp,.hwpx,.docx" && await
   const borders = (xml) => (xml.match(/<a:ln w="10795">[\s\S]*?1010B5/g) || []).length;
   check(sizes(plain) && sizes(odd) === sizes(plain), `pictures keep their size on the page: ${sizes(odd)}`);
   const spaced = await drawn((x) => x.replace(/<\/hp:pic>/g, "</hp:pic><hp:t> </hp:t>"));
-  const thin = spaced.split("<w:p>").filter((p) => /w:line="20" w:lineRule="exact"/.test(p));
-  check(thin.length && !thin.some((p) => /<w:t[ >]/.test(p.split("</w:p>")[0])), `spaces after a picture leave no line of their own (${thin.length} thin paragraphs)`);
+  const count = (xml) => xml.split("<w:p>").length - 1;
+  check(count(spaced) === count(plain), `spaces after a picture leave no paragraph of their own (${count(spaced)} of ${count(plain)})`);
   check(borders(odd) === 10 && borders(over) === 10 && over.includes("<wp:anchor") && !borders(plain), `picture borders: ${borders(odd)} in the text, ${borders(over)} behind it`);
 }
 
