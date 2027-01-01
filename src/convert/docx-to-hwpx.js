@@ -1412,7 +1412,8 @@ export async function docxToHwpx(bytes, { preview } = {}) { // preview: only to 
   const warnings = [...doc.warnings];
   if (doc.skipped) warnings.push(`차트·도형 등 ${doc.skipped}개는 아직 HWPX로 옮기지 않습니다.`);
   if (doc.rotated) warnings.push(`돌린 글상자 ${doc.rotated}개는 한글에서 안의 글이 똑바로 서서 보입니다.`);
-  return { data: zipSync(parts), warnings };
+  // pictures: file in the DOCX -> N of its "imageN" in the HWPX
+  return { data: zipSync(parts), warnings, pictures: new Map([...head.pics.items.keys()].map((file, k) => [file, k + 1])) };
 }
 
 // ---------- run-level formatting for kordoc's DOCX blocks ----------

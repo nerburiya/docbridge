@@ -37,6 +37,20 @@ const sizes = (d = doc) => Array.from({ length: d.pageCount() }, (_, i) => {
   return { width, height };
 });
 const texts = (d) => Array.from({ length: d.pageCount() }, (_, i) => JSON.parse(d.getPageTextLayout(i)).runs.map((r) => r.text).join(""));
+// Every picture drawn on a page, also those in groups and behind table cells, with the number of its file
+function picturesOn(d, i) {
+  const out = [];
+  if (!JSON.parse(d.getPageSourceImageKeys(i)).keys.length) return out;
+  const walk = (o) => {
+    if (o.type === "image") {
+      const file = Number(/^bin:\d+:(\d+):/.exec(o.sourceImageKey)?.[1]), { x, y, width: w, height: h } = o.bbox;
+      if (file) out.push({ file, x, y, w, h });
+    }
+    for (const v of Object.values(o)) if (v && typeof v === "object") walk(v);
+  };
+  walk(JSON.parse(d.getPageLayerTreeWithProfile(i, "screen", true, true)));
+  return out;
+}
 const written = (out) => {
   const losses = JSON.parse(out.contentLoss()).losses ?? [];
   const warnings = [...new Set(losses.map((l) => `저장하면서 ${LOSS[l.code] ?? l.code}${l.subject ? ` (${l.subject})` : ""}`))];
@@ -81,7 +95,7 @@ const commands = {
     const d = right ? beside : doc;
     return Array.from({ length: d.pageCount() }, (_, i) => ({
       runs: JSON.parse(d.getPageTextLayout(i)).runs.map(({ text, x, y, w, h, secIdx, paraIdx, parentParaIdx, charStart, cellPath }) => ({ text, x, y, w, h, secIdx, paraIdx, parentParaIdx, charStart, cellPath })),
-      images: JSON.parse(d.getPageControlLayout(i)).controls.filter((c) => c.type === "image"),
+      images: picturesOn(d, i),
     }));
   },
   pair: () => pairPages(texts(doc), texts(beside)),

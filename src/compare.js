@@ -46,7 +46,7 @@ export function lines(blocks, names, at, out = []) {
   return out;
 }
 
-const pictures = (blocks) => blocks.flatMap((b) => [
+export const pictures = (blocks) => blocks.flatMap((b) => [
   ...(b.type === "image" && b.imageData ? [b.imageData] : []),
   ...(b.table ? b.table.cells.flat().flatMap((c) => pictures(c.blocks || [])) : []), ...pictures(b.children || [])]);
 

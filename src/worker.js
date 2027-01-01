@@ -103,6 +103,7 @@ async function open(id, name, bytes) {
     tabs.push(await makeTab("hwpx", "HWPX", "hwpx", async () => {
       try {
         const r = await docxToHwpx(bytes);
+        numbered.set(tabs[0], r.pictures);
         return { bytes: r.data, warnings: r.warnings, note: "서식 보존 변환(docbridge)" };
       } catch (e) {
         return {
@@ -159,10 +160,15 @@ async function look({ data, mimeType }) {
 
 // Made from the DOCX file itself, so the pages show what is in it and not what it was made from
 const drawable = new WeakMap(); // tab -> HWPX bytes
+const numbered = new WeakMap(); // DOCX tab -> numbers of its pictures in the HWPX drawn for it
 async function pagesOf(key) {
   const tab = current?.tabs.get(key);
   if (tab?.ext !== "docx" || !tab.bytes) throw new Error("이 형식은 쪽 모양을 그릴 수 없습니다");
-  if (!drawable.has(tab)) drawable.set(tab, (await docxToHwpx(tab.bytes, { preview: true })).data);
+  if (!drawable.has(tab)) {
+    const { data, pictures } = await docxToHwpx(tab.bytes, { preview: true });
+    drawable.set(tab, data);
+    numbered.set(tab, pictures);
+  }
   return drawable.get(tab);
 }
 
@@ -181,7 +187,7 @@ self.onmessage = async (ev) => {
     else if (cmd === "locate") { // where the places of a difference are on the drawn pages
       const tab = current?.tabs.get(ev.data.key);
       if (!tab?.blocks) throw new Error("비교할 수 없는 탭입니다");
-      result = locate(tab.blocks, ev.data.pages, ev.data.places);
+      result = locate(tab.blocks, ev.data.pages, ev.data.places, numbered.get(tab));
     }
     else if (cmd === "other") result = await addOther(ev.data);
     else if (cmd === "pages") result = await pagesOf(ev.data.key);

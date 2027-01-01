@@ -18,6 +18,7 @@ import puppeteer from "puppeteer-core";
 import { parse, validateHwpx } from "kordoc";
 import { unzipSync, zipSync, strFromU8, strToU8 } from "fflate";
 import { compareBlocks } from "../src/compare.js";
+import { locate } from "../src/locate.js";
 import { pairPages } from "../src/pair-pages.js";
 import { hwpxToDocx } from "../src/convert/hwpx-to-docx.js";
 import { applyDocxRuns, docxToHwpx } from "../src/convert/docx-to-hwpx.js";
@@ -68,6 +69,18 @@ const check = (ok, msg) => { console.log(`${ok ? "  ok  " : "  FAIL"} ${msg}`); 
 
 // Text of a DOCX part without the breaks between runs: words and widened spaces are runs of their own
 const whole = (xml) => xml.replace(/<\/w:t><\/w:r><w:r>(?:<w:rPr>(?:(?!<\/w:rPr>).)*<\/w:rPr>)?<w:t[^>]*>/g, "");
+
+// Pictures are found on the pages by their file: the order differs (a cell background comes last from kordoc), one in a
+// header is on every page, and of a file used more often than drawn each takes the nearest to the text before it
+{
+  const pic = (filename) => ({ type: "image", imageData: { filename, data: new Uint8Array(1) } }), p = (text) => ({ type: "paragraph", text });
+  const run = (text, paraIdx, y) => ({ text, x: 0, y, w: 9, h: 9, secIdx: 0, paraIdx, charStart: 0 }), img = (file, y) => ({ file, x: 0, y, w: 5, h: 5 });
+  const blocks = [p("첫 글"), pic("BIN000C.bmp"), p("둘째 글"), pic("image3"), p("셋째 글"), pic("image3"), pic("BinData/image2.jpg"), pic("image7")];
+  const pages = [{ runs: [run("첫 글", 0, 10), run("둘째 글", 1, 30)], images: [img(2, 1), img(12, 20), img(3, 40), img(3, 90), img(7, 0)] }, { runs: [run("셋째 글", 2, 10)], images: [img(7, 0), img(3, 20)] }];
+  const got = locate(blocks, pages, ["1", "3", "5", "6", "7", "0"]).map((f) => f.boxes.map((b) => `${b.page}:${b.y}`).join("+")).join(" ");
+  const docx = locate([pic("image_001.png")].map((b) => { b.imageData.source = "word/media/a.png"; return b; }), pages, ["0"], new Map([["word/media/a.png", 12]]))[0].boxes[0]?.y;
+  check(got === "0:20 0:40 1:20 0:1 0:0+1:0 0:10" && docx === 20, `places on the pages: ${got}, DOCX ${docx}`);
+}
 
 // Differences in a table are found cell by cell: "0.2.1" is row 2, column 1 of the table that is block 0
 {
@@ -383,7 +396,7 @@ for (const sample of samples) {
       const z = unzipSync(await readFile(path.join(root, "samples", sample)));
       for (const n of Object.keys(z)) if (n.startsWith("word/media/")) z[n] = new Uint8Array([...z[n], 0, 0]);
       z["word/media/image3.jpeg"] = z["word/media/image4.jpeg"];
-      file = path.join(out, "그림 수정본.docx"); want = "달라짐 1 왼쪽만 0 오른쪽만 0"; cells = "그림|그림";
+      file = path.join(out, "그림 수정본.docx"); want = "달라짐 1 왼쪽만 0 오른쪽만 0"; cells = "그림|그림"; // the third picture, 45% down the page
       await writeFile(file, zipSync(z));
     }
     await page.$eval("#stats", (s) => { s.innerHTML = ""; });
@@ -392,7 +405,7 @@ for (const sample of samples) {
     if (cells) {
       await page.waitForFunction(() => document.querySelector("#paneL .mark") && !document.getElementById("next").disabled, { timeout: 30000 });
       await page.click("#next");
-      const seen = await page.$$eval(".paper .focus", (es) => es.length === 2 && es.every((e) => { const r = e.getBoundingClientRect(), p = e.closest("article").getBoundingClientRect(); return e.matches(".sheet > .mark") && r.width > 5 && r.top >= p.top && r.top < p.bottom; }));
+      const seen = await page.$$eval(".paper .focus", (es) => es.length === 2 && es.every((e) => { const r = e.getBoundingClientRect(), p = e.closest("article").getBoundingClientRect(); return e.matches(".sheet > .mark") && r.width > 5 && (e.title !== "그림" || [...document.querySelectorAll("#paneL .mark, #paneR .mark")].length === 2 && Math.abs(parseFloat(e.style.top) - 45) < 3) && r.top >= p.top && r.top < p.bottom; }));
       if (shots) await page.screenshot({ path: path.join(out, `${sample}-marked.png`) });
       check(seen, "next difference: the changed place is in view on both sides");
     }
