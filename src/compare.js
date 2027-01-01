@@ -15,7 +15,7 @@ const MARKER = /^\s*(?:[•●■□]\s+(?=\d+[.)]))?([-*•·▪◦○●■□
 // In headers and footers from HWP and HWPX the pictures are named in the text; they are compared as pictures
 const PICTURE = /\s*!\[image\]\([^()]*\)\s*/g;
 const LINK = /\[((?:[^[\]]|\[[^[\]]*\])*)\]\((\S*?)\)/g;
-function lines(blocks, names, at, out = []) {
+export function lines(blocks, names, at, out = []) {
   const put = (t, i) => {
     t = plainEmoji(plainGlyphs(t || "")).replace(PICTURE, " ").replace(/\\\$/g, "$").replace(/<\/?(su[bp]|u)>/g, "").replace(LINK, (all, text, to) => (to[0] === "#" || text.includes(to.replace(/^mailto:/, "")) ? text : all)).replace(MARKER, "").trim(); // kordoc writes <sup> from HWP 5 only
     if (t) out.push({ e: { type: "paragraph", text: t }, i });
@@ -100,7 +100,7 @@ function joinCells(pairs) {
 
 // HWP and HWPX tell the text before a table in the line, the table and the text after it as three pieces; from DOCX,
 // where the table is in a text box, the text comes whole and then the box. Put the pieces together like that
-const bare = (x) => x.e.text?.replace(/\s+/g, "") ?? "";
+export const bare = (x) => x.e.text?.replace(/\s+/g, "") ?? "";
 function joinAround(list, other) {
   const have = new Set(list.map(bare));
   for (const whole of new Set(other.map(bare))) {

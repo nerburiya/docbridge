@@ -61,7 +61,7 @@ function dropPagesWorker(w) { if (pagesWorker === w) pagesWorker = null; w.stop(
 function stopPages() { pagesRun++; pagesSeen.forEach((o) => o.disconnect()); pagesSeen = []; opened = null; }
 
 async function showPages(el, tab) {
-  const drawn = await drawPages(el, () => pageBytes(tab), "구조", (e) => {
+  const drawn = await drawPages(el, () => pageBytes(tab), ' 기다리는 동안 "구조"로 볼 수 있습니다.', (e) => {
     if (state.editing) setEditing(false);
     state.view = "blocks"; // the structure needs no download
     showSingle();
@@ -83,7 +83,7 @@ async function drawPages(el, getBytes, meanwhile, onFail, right = false) {
     dropPagesWorker(mine);
     onFail(e);
   };
-  el.innerHTML = `<p class="muted">쪽 모양을 준비하는 중… 처음 한 번은 약 12MB를 내려받습니다. 기다리는 동안 "${meanwhile}"로 볼 수 있습니다.</p>`;
+  el.innerHTML = `<p class="muted">쪽 모양을 준비하는 중… 처음 한 번은 약 12MB를 내려받습니다.${meanwhile}</p>`;
   let pages;
   try {
     const bytes = await getBytes();
@@ -121,6 +121,7 @@ async function drawPages(el, getBytes, meanwhile, onFail, right = false) {
       if (!imgs[i]) { imgs[i] = new Image(); imgs[i].alt = `${i + 1}쪽`; el.append(imgs[i]); }
       const img = imgs[i];
       img.width = Math.round(p.width); img.height = Math.round(p.height);
+      img.width0 = p.width; img.height0 = p.height; // as img.width tells the size on screen
       delete img.dataset.drawn;
       seen.unobserve(img); seen.observe(img); // reports the visible ones once more
     });
@@ -453,16 +454,17 @@ function placeIn(pane, at) {
 }
 
 // Both documents as pages. A DOCX is drawn by way of HWPX, made from that very file
-async function comparePages(a, b) {
+async function comparePages(a, b, diffed) {
   const fail = (e) => {
     state.compareView = "blocks";
-    showCompare();
-    toast(`쪽 모양을 그리지 못해 차이 보기로 보여 줍니다: ${e.message}`);
+    showCompare(true);
+    toast(`쪽 모양을 그리지 못해 글과 그림만 견줘 보여 줍니다: ${e.message}`);
   };
-  const run = pagesRun, over = state.compareView === "over", sides = [];
+  const run = pagesRun, over = state.compareView === "over", marked = state.compareView === "blocks", sides = [];
+  let lost = 0;
   $("paneR").innerHTML = "";
   for (const [el, tab, right] of [["paneL", a, false], ["paneR", b, true]]) { // the first one closes what was open
-    const drawn = await drawPages($(el), () => pageBytes(tab), "차이 보기", fail, right);
+    const drawn = await drawPages($(el), () => pageBytes(tab), "", fail, right);
     if (!drawn || run !== pagesRun) return;
     sides.push(drawn);
   }
@@ -472,11 +474,72 @@ async function comparePages(a, b) {
     if (run !== pagesRun) return;
     layOver(sides, pairs);
   }
+  if (marked) {
+    try {
+      const d = await diffed;
+      if (run !== pagesRun) return;
+      lost = await markPages(sides, [a, b], d, run);
+    } catch (e) { if (run === pagesRun) toast(`달라진 곳을 쪽에 표시하지 못했습니다: ${e.message}`); return; }
+    if (run !== pagesRun) return;
+  }
   $("cmpnote").textContent = [
     `왼쪽 ${sides[0].imgs.length}쪽, 오른쪽 ${sides[1].imgs.length}쪽`,
     [a, b].some((t) => t.ext === "docx") && "DOCX는 HWPX로 바꾼 모양이라 쪽 나눔이 Word와 조금 다를 수 있습니다",
-    over ? "글이 비슷한 쪽끼리 흑백으로 겹칩니다. 조금만 밀려도 색이 보입니다" : "달라진 곳은 \"겹쳐 보기\"와 \"차이 보기\"에서 표시합니다",
+    marked ? "글과 그림이 달라진 곳을 쪽 위에 표시합니다. 크기나 간격은 \"겹쳐 보기\"에서 보입니다" : over ? "글이 비슷한 쪽끼리 흑백으로 겹칩니다. 조금만 밀려도 색이 보입니다" : "달라진 곳은 \"겹쳐 보기\"와 \"차이 보기\"에서 표시합니다",
+    lost && `${lost}곳은 쪽에서 자리를 찾지 못했습니다. "다음 차이"를 누르면 내용을 알려 줍니다`,
   ].filter(Boolean).join(" · ");
+}
+
+// The differences on the pages of both documents; how many could not be found there
+async function markPages(sides, tabs, { pairs }, run) {
+  const changes = pairs.filter((p) => p.type !== "unchanged");
+  // On one side only: the other pane shows the last place before it that both have
+  let both = null;
+  const before = new Map();
+  for (const p of pairs) { if (p.type !== "unchanged") before.set(p, both); if (p.a && p.b) both = p; }
+  const found = await Promise.all(["a", "b"].map(async (side, n) => {
+    if (!changes.length) return [];
+    const pages = await sides[n].worker.call("layout", { right: n === 1 });
+    return call("locate", { key: tabs[n].key, pages, places: changes.map((p) => p[side] ?? before.get(p)?.[side] ?? "") });
+  }));
+  if (run !== pagesRun) return 0;
+  const sheets = sides.map(({ imgs }) => imgs.map((img) => {
+    const sheet = document.createElement("div");
+    sheet.className = "sheet";
+    img.replaceWith(sheet);
+    sheet.append(img);
+    return sheet;
+  }));
+  state.marks = changes.map((p, k) => ["a", "b"].map((side, n) => {
+    const { boxes, near, text } = found[n][k], own = !!p[side];
+    const els = !own ? [] : boxes.map((b) => {
+      const el = document.createElement("span"), img = sides[n].imgs[b.page];
+      el.className = `mark ${p.type}`;
+      el.title = text;
+      const part = (v, whole) => `${(v / whole) * 100}%`;
+      Object.assign(el.style, { left: part(b.x, img.width0), top: part(b.y, img.height0), width: part(b.w, img.width0), height: part(b.h, img.height0) });
+      sheets[n][b.page].append(el);
+      return el;
+    });
+    const at = boxes[0] ?? near;
+    return { els, text, lost: own && !boxes.length, at: at && { sheet: sheets[n][at.page], y: at.y / sides[n].imgs[at.page].height0 } };
+  }));
+  $("next").disabled = !changes.length;
+  return state.marks.filter((m) => m.some((s) => s.lost)).length;
+}
+
+function nextMark() {
+  state.diffCursor = (state.diffCursor + 1) % state.marks.length;
+  document.querySelectorAll(".focus").forEach((el) => el.classList.remove("focus"));
+  syncing = true; // each pane goes to its own place
+  requestAnimationFrame(() => (syncing = false));
+  const now = state.marks[state.diffCursor];
+  now.forEach(({ els, at }, n) => {
+    els.forEach((el) => el.classList.add("focus"));
+    if (at) $(n ? "paneR" : "paneL").scrollTop = at.sheet.offsetTop + at.y * at.sheet.offsetHeight - 80;
+  });
+  const lost = now.filter((s) => s.lost);
+  if (lost.length) toast(`쪽에서 자리를 찾지 못한 차이입니다: ${lost.map((s) => s.text.slice(0, 80)).join(" → ")}`);
 }
 
 // Each page of the left document with the one on the right that says the same laid over it; the style sheet colours them
@@ -547,31 +610,33 @@ async function nextOver() {
 }
 for (const view of ["blocks", "pages", "over"]) $(`cmp-${view}`).addEventListener("click", () => { state.compareView = view; showCompare(); });
 
-async function showCompare() {
+// flat: the text and pictures only, for when the pages cannot be drawn
+async function showCompare(flat = false) {
   releaseUrls();
-  const a = $("left").value, b = $("right").value, run = pagesRun, pages = state.compareView !== "blocks" && !!a && !!b, over = pages && state.compareView === "over";
-  turn("cmp-blocks", !pages);
-  turn("cmp-pages", pages && !over);
+  const a = $("left").value, b = $("right").value, run = pagesRun, pages = !flat && !!a && !!b, marked = state.compareView === "blocks", over = pages && state.compareView === "over";
+  turn("cmp-blocks", marked);
+  turn("cmp-pages", !marked && !over);
   turn("cmp-over", over);
-  $("next").hidden = pages && !over;
+  $("next").hidden = !marked && !over;
   $("next").disabled = true;
-  $("legend").hidden = pages;
+  $("legend").hidden = !marked;
   $("legendover").hidden = !over;
   $("paneR").hidden = over;
   document.querySelector(".split").classList.toggle("one", over);
   $("cmpnote").hidden = !pages;
   $("cmpnote").textContent = "";
   for (const el of ["paneL", "paneR"]) { $(el).classList.toggle("pages", pages); $(el).scrollTop = 0; }
-  if (pages) comparePages(tabByKey(a), tabByKey(b));
+  state.diff = state.marks = null; state.diffCursor = -1;
+  const diffed = a && b ? call("diff", { a, b }) : null;
+  if (pages) comparePages(tabByKey(a), tabByKey(b), diffed);
   else {
     renderInto($("paneL"), tabByKey(a));
     renderInto($("paneR"), tabByKey(b));
   }
   $("stats").innerHTML = "";
-  state.diff = null; state.diffCursor = -1;
   if (!a || !b) return;
   try {
-    const d = await call("diff", { a, b });
+    const d = await diffed;
     if (run !== pagesRun) return; // another choice meanwhile
     state.diff = d;
     const s = d.stats;
@@ -585,15 +650,15 @@ async function showCompare() {
       placeIn("paneL", p.a)?.classList.add(p.type);
       placeIn("paneR", p.b)?.classList.add(p.type);
     }
-    if (!over) $("next").disabled = !(s.modified + s.removed + s.added);
+    if (!pages) $("next").disabled = !(s.modified + s.removed + s.added);
   } catch (e) { toast(e.message); }
 }
 
-$("left").addEventListener("change", showCompare);
-$("right").addEventListener("change", showCompare);
+for (const side of ["left", "right"]) $(side).addEventListener("change", () => showCompare());
 
 $("next").addEventListener("click", () => {
   if (state.compareView === "over") return nextOver();
+  if (state.marks) return nextMark();
   const changes = (state.diff?.pairs || []).filter((p) => p.type !== "unchanged");
   if (!changes.length) return;
   state.diffCursor = (state.diffCursor + 1) % changes.length;
@@ -611,7 +676,7 @@ $("next").addEventListener("click", () => {
 
 // Scroll the two panes together: page by page, or proportionally
 function follow(f, t) {
-  const from = f.querySelectorAll(":scope > img"), to = t.querySelectorAll(":scope > img");
+  const from = f.querySelectorAll(":scope > :is(img, .sheet)"), to = t.querySelectorAll(":scope > :is(img, .sheet)");
   if (!f.classList.contains("pages") || !from.length || !to.length) {
     const ratio = f.scrollTop / Math.max(1, f.scrollHeight - f.clientHeight);
     return ratio * (t.scrollHeight - t.clientHeight);

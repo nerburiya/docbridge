@@ -4,6 +4,7 @@
 //   {id, cmd:"page", i}     -> SVG text of page i of the open document
 //   Both take right: true for a second document beside it, which is only looked at; opening the first closes it
 //   {id, cmd:"pair"}        -> [[page, page beside it], …], null where there is none
+//   {id, cmd:"layout", right} -> [{runs, images}, …]: where the text and pictures of each page are (see locate.js)
 //   {id, cmd:"hwp", bytes}  -> {bytes, warnings}: the HWPX file as HWP 5; the open document stays
 // Changing the open document (its bytes in the page stay as they were):
 //   {id, cmd:"hit", i, x, y}        -> {at, text} of the paragraph there, or null for headers, footers and notes
@@ -75,6 +76,13 @@ const commands = {
     edits = 0;
     doc = new HwpDocument(new Uint8Array(bytes));
     return sizes();
+  },
+  layout: ({ right }) => {
+    const d = right ? beside : doc;
+    return Array.from({ length: d.pageCount() }, (_, i) => ({
+      runs: JSON.parse(d.getPageTextLayout(i)).runs.map(({ text, x, y, w, h, secIdx, paraIdx, parentParaIdx, charStart, cellPath }) => ({ text, x, y, w, h, secIdx, paraIdx, parentParaIdx, charStart, cellPath })),
+      images: JSON.parse(d.getPageControlLayout(i)).controls.filter((c) => c.type === "image"),
+    }));
   },
   pair: () => pairPages(texts(doc), texts(beside)),
   hit({ i, x, y }) {

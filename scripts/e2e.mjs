@@ -38,8 +38,10 @@ if (!existsSync(path.join(dist, "index.html"))) { console.error("dist/ is missin
 
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".wasm": "application/wasm" };
 const served = [];
+let noWasm = false;
 const server = http.createServer(async (req, res) => {
   served.push(req.url);
+  if (req.url.endsWith(".wasm") && noWasm) { res.writeHead(503).end(); return; }
   if (req.url.endsWith(".wasm") && served.filter((u) => u === req.url).length === 1) { res.writeHead(503).end(); return; } // the first download fails
   const p = path.join(dist, decodeURIComponent(new URL(req.url, "http://x").pathname).replace(/\/$/, "/index.html"));
   if (!p.startsWith(dist)) { res.writeHead(403).end(); return; }
@@ -232,6 +234,7 @@ for (const sample of samples) {
 
   const tabs = await page.$$eval("#tabs .tab", (bs) => bs.map((b) => ({ key: b.dataset.key, label: b.textContent, err: !!b.querySelector(".err") })));
   check(tabs.length >= 3, `${tabs.length} tabs: ${tabs.map((t) => t.label).join(", ")}`);
+  let partBold = false;
   for (const t of tabs) {
     await page.click(`#tabs .tab[data-key="${t.key}"]`);
     if (t.key === "hwp") {
@@ -241,6 +244,7 @@ for (const sample of samples) {
     }
     const info = await page.$eval("#pane", (p) => ({ text: p.innerText.trim().length, error: !!p.querySelector(".error"), tables: p.querySelectorAll("table").length }));
     check(!t.err && !info.error && info.text > 0, `tab ${t.label}: ${info.text} chars, ${info.tables} tables`);
+    if (t.key === "original") partBold = await page.$$eval("#pane strong", (ss) => ss.some((s) => s.closest(".blk") && s.closest(".blk").innerText.trim().length > s.innerText.length + 5));
     if (sample === "images.docx") {
       const shown = await page.$$eval("#pane img", (is) => is.length);
       check(shown === 5, `tab ${t.label}: shows ${shown} of 5 pictures`);
@@ -315,14 +319,13 @@ for (const sample of samples) {
     check(await page.waitForFunction(() => document.querySelector("#paneL.pages > img")?.naturalWidth, { timeout: 60000 }).then(() => true, () => false), "comparison opens as pages");
   }
   await page.click("#cmp-blocks");
-  await page.waitForFunction(() => document.querySelectorAll("#stats .chip").length === 4 && !document.querySelector("#compare .pages"), { timeout: 30000 });
+  await page.waitForFunction(() => document.querySelectorAll("#stats .chip").length === 4 && document.getElementById("cmpnote").textContent.includes("쪽 위에 표시"), { timeout: 30000 });
   const stats = await page.$eval("#stats", (s) => s.innerText.replace(/\s+/g, " "));
   check(true, `compare ${await page.$eval("#left", (s) => s.selectedOptions[0].text)} ↔ ${await page.$eval("#right", (s) => s.selectedOptions[0].text)}: ${stats}`);
   // HWP/HWPX conversions must not lose, split or join any line
   check(/달라짐 0 왼쪽만 0 오른쪽만 0/.test(stats), "compare has no differences");
   // DOCX original shows run-level formatting, so it lines up with its HWPX (sample.docx has one partly bold paragraph)
   if (sample.endsWith(".docx")) {
-    const partBold = await page.$$eval("strong", (ss) => ss.some((s) => s.closest(".blk") && s.closest(".blk").innerText.trim().length > s.innerText.length + 5));
     const changed = /달라짐 0/.test(stats);
     check(partBold && changed, `docx original keeps run-level bold (${partBold}), compare has no changed blocks (${changed})`);
   }
@@ -349,7 +352,7 @@ for (const sample of samples) {
     check(laid, "compare over each other: first pages in one place");
     if (shots) await page.screenshot({ path: path.join(out, `${sample}-compare-over.png`) });
     await page.click("#cmp-blocks");
-    await page.waitForFunction(() => document.querySelectorAll("#stats .chip").length === 4 && !document.querySelector("#compare .pages"), { timeout: 30000 });
+    await page.waitForFunction(() => document.querySelectorAll("#stats .chip").length === 4 && document.getElementById("cmpnote").textContent.includes("쪽 위에 표시"), { timeout: 30000 });
   }
 
   // The HWP file says the same as the HWPX file it was made from
@@ -380,18 +383,20 @@ for (const sample of samples) {
       const z = unzipSync(await readFile(path.join(root, "samples", sample)));
       for (const n of Object.keys(z)) if (n.startsWith("word/media/")) z[n] = new Uint8Array([...z[n], 0, 0]);
       z["word/media/image3.jpeg"] = z["word/media/image4.jpeg"];
-      file = path.join(out, "그림 수정본.docx"); want = "달라짐 1 왼쪽만 0 오른쪽만 0"; cells = "|";
+      file = path.join(out, "그림 수정본.docx"); want = "달라짐 1 왼쪽만 0 오른쪽만 0"; cells = "그림|그림";
       await writeFile(file, zipSync(z));
     }
     await page.$eval("#stats", (s) => { s.innerHTML = ""; });
     await (await page.$("#other")).uploadFile(file);
     await page.waitForFunction(() => document.querySelectorAll("#stats .chip").length === 4 && document.getElementById("busy").hidden, { timeout: 30000 });
     if (cells) {
+      await page.waitForFunction(() => document.querySelector("#paneL .mark") && !document.getElementById("next").disabled, { timeout: 30000 });
       await page.click("#next");
-      const seen = await page.$$eval(".paper .focus", (es) => es.length === 2 && es.every((e) => { const r = e.getBoundingClientRect(), p = e.closest("article").getBoundingClientRect(); return /^(T[DH]|DIV)$/.test(e.tagName) && r.top >= p.top && r.top < p.bottom; }));
+      const seen = await page.$$eval(".paper .focus", (es) => es.length === 2 && es.every((e) => { const r = e.getBoundingClientRect(), p = e.closest("article").getBoundingClientRect(); return e.matches(".sheet > .mark") && r.width > 5 && r.top >= p.top && r.top < p.bottom; }));
+      if (shots) await page.screenshot({ path: path.join(out, `${sample}-marked.png`) });
       check(seen, "next difference: the changed place is in view on both sides");
     }
-    const got = await page.evaluate(() => ({ stats: document.getElementById("stats").innerText.replace(/\s+/g, " "), right: document.getElementById("right").selectedOptions[0].text, cells: [...document.querySelectorAll(".paper .modified")].map((e) => e.innerText.trim()).join("|") }));
+    const got = await page.evaluate(() => ({ stats: document.getElementById("stats").innerText.replace(/\s+/g, " "), right: document.getElementById("right").selectedOptions[0].text, cells: [...document.querySelectorAll(".paper .modified")].map((e) => e.title).join("|") }));
     if (sample === "tables.docx") { // lines gone on the right are red, the cell black there is blue, and the next difference finds its page; none with itself
       const next = async () => {
         await page.$eval("#toast", (t) => { t.hidden = true; });
@@ -430,6 +435,11 @@ for (const sample of samples) {
     const said = await page.$$eval("#paneL > .pair", (es) => es.map((e) => e.textContent));
     if (shots) await page.screenshot({ path: path.join(out, "pages-over.png") });
     check(rows.length > 2 && rows[0] === "0/1" && rows.slice(1).every((r, i) => r === `${i + 1}/${i + 2}`) && said.length === rows.length && said[0].includes("오른쪽에만"), `over each other with a page more: ${rows.join(" ")}, "${said[0]}"`);
+    // The new text is marked on its page, on the right only, and the left goes to the place before it
+    await page.click("#cmp-blocks");
+    await page.waitForFunction(() => document.getElementById("cmpnote").textContent.includes("쪽 위에 표시"), { timeout: 60000 }).catch(() => {});
+    const marks = await page.$$eval(".mark", (es) => es.map((e) => `${e.closest("article").id} ${e.className} ${e.title} ${[...e.closest("article").children].indexOf(e.parentNode)}`).join("|"));
+    check(marks === "paneR mark added 새로 넣은 첫 쪽 0", `differences on the pages: ${marks}`);
   }
 
   // Validate the downloaded files outside the browser
@@ -694,6 +704,22 @@ if (shard) await finish(); // the rest does not depend on the samples: once is e
   await page.evaluate(() => dispatchEvent(new Event("afterprint")));
   check(svg.includes(">6\u20e3</text>"), "page drawing keeps a boxed digit together");
   check(svg.includes('font-weight="bold">6\u20e3<') && !/<text[^>]* stroke=/.test(svg), "printed bold letters are drawn once");
+}
+
+// Without the pages the differences are shown on the text alone
+{
+  noWasm = true;
+  const plain = await browser.newPage();
+  await plain.goto(page.url());
+  await (await plain.$("#file")).uploadFile(path.join(root, "samples", "tables.docx"));
+  await plain.waitForFunction(() => document.querySelector("#pane .blk") && document.getElementById("busy").hidden, { timeout: 60000 });
+  await plain.click("#mode-compare");
+  await plain.waitForFunction(() => document.querySelector("#paneL .blk"), { timeout: 30000 }).catch(() => {});
+  await plain.click("#cmp-blocks");
+  const flat = await plain.waitForFunction(() => document.querySelector("#paneL .blk") && document.querySelector("#paneR .blk") && document.querySelectorAll("#stats .chip").length === 4 && !document.querySelector("#compare .pages"), { timeout: 30000 }).then(() => true, () => false);
+  check(flat, "differences without pages when those cannot be drawn");
+  await plain.close();
+  noWasm = false;
 }
 
 // Phones: every file can be chosen, a name without extension is no obstacle, KakaoTalk's browser gets a way out

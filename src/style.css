@@ -133,13 +133,19 @@ body:has(#doc:not([hidden])) .foot { display: none; }
 .editing .paper.pages img { cursor: text; }
 .paper.pages { position: relative; }
 /* Without the colours of the documents black becomes red on the left and blue on the right, white stays; multiplied, what both have is black again */
-.pages .over { display: grid; grid-template-columns: minmax(0, max-content); width: fit-content; max-width: 100%; margin: 0 auto 20px; background: #fff; box-shadow: var(--shadow); isolation: isolate; }
+.pages :is(.over, .sheet) { display: grid; grid-template-columns: minmax(0, max-content); width: fit-content; max-width: 100%; margin: 0 auto 20px; background: #fff; box-shadow: var(--shadow); isolation: isolate; }
 .pages .over span { grid-area: 1 / 1; position: relative; isolation: isolate; align-self: start; mix-blend-mode: multiply; }
 .pages .over span::after { content: ""; position: absolute; inset: 0; background: var(--ink-l); mix-blend-mode: screen; }
 .pages .over .r::after { background: var(--ink-r); }
 /* The background around the pages follows the theme, the colours in .paper do not */
 .paper.pages .pair { width: fit-content; margin: 0 auto 6px; padding: 3px 12px; border-radius: 99px; background: #fff; font-size: 13px; }
 .paper.pages .over img { margin: 0; box-shadow: none; filter: grayscale(1); }
+/* Pages with the differences marked like with a highlighter */
+.pages .sheet { position: relative; }
+.paper.pages .sheet img { margin: 0; box-shadow: none; }
+.sheet .mark { --c: var(--modified-b); position: absolute; border-radius: 2px; background: color-mix(in srgb, var(--c) 28%, #fff); box-shadow: 0 0 0 2px color-mix(in srgb, var(--c) 28%, #fff), 0 3px 0 1px var(--c); mix-blend-mode: multiply; }
+.sheet .mark.removed { --c: var(--removed-b); } .sheet .mark.added { --c: var(--added-b); }
+.paper .mark.focus { outline-offset: 4px; }
 #compare { --ink-l: rgb(225, 0, 0); --ink-r: rgb(0, 105, 235); }
 #editbox { --card: #fff; position: absolute; z-index: 5; padding: 10px; background: #fff; border: 1px solid var(--accent); border-radius: 18px; box-shadow: 0 10px 34px rgba(0, 0, 0, .3); }
 #editbox textarea { display: block; width: 100%; resize: vertical; line-height: 1.5; }

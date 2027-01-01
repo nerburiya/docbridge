@@ -11,6 +11,7 @@ import { blocksToDocx } from "./convert/docx-writer.js";
 import { docxToHwpx, applyDocxRuns } from "./convert/docx-to-hwpx.js";
 import { hwpxToDocx, withoutPrompts } from "./convert/hwpx-to-docx.js";
 import { compareBlocks } from "./compare.js";
+import { locate } from "./locate.js";
 
 const MIME = {
   hwp: "application/x-hwp",
@@ -177,6 +178,11 @@ self.onmessage = async (ev) => {
     let result;
     if (cmd === "open") result = await open(id, ev.data.name, new Uint8Array(ev.data.bytes));
     else if (cmd === "diff") result = await diff(ev.data.a, ev.data.b);
+    else if (cmd === "locate") { // where the places of a difference are on the drawn pages
+      const tab = current?.tabs.get(ev.data.key);
+      if (!tab?.blocks) throw new Error("비교할 수 없는 탭입니다");
+      result = locate(tab.blocks, ev.data.pages, ev.data.places);
+    }
     else if (cmd === "other") result = await addOther(ev.data);
     else if (cmd === "pages") result = await pagesOf(ev.data.key);
     else if (cmd === "hwp") result = await addHwp(ev.data);
