@@ -860,7 +860,9 @@ export function readDocx(bytes) {
     ? { kind: "p", pp: { ...pp, before: pp.beforeAuto ? 0 : pp.before, after: pp.afterAuto ? 280 : pp.after }, runs: [], empty: { props: { ...ctx.styles.defaults.r, ...base.r } } } : null;
   // as a number, or only as a list of widths
   const columns = Math.max(1, ...sects.map((s) => { const c = kid(s, "w:cols"); return Math.max(num(c, "w:num") ?? 1, kids(c, "w:col").length); }));
-  return { sections, blocks, bare, columns, warnings, tabStep, skipped: ctx.skipped, rotated: ctx.rotated, file: (n) => z[n] };
+  // a text box is there twice, the second time for old versions
+  const equations = ["document", "footnotes", "endnotes"].reduce((sum, n) => sum + (part(`word/${n}.xml`) || "").replace(/<mc:Fallback>[\s\S]*?<\/mc:Fallback>/g, "").split(/<m:oMath[\s>]/).length - 1, 0);
+  return { sections, blocks, bare, columns, equations, warnings, tabStep, skipped: ctx.skipped, rotated: ctx.rotated, file: (n) => z[n] };
 }
 
 // ---------- HWPX writing ----------
@@ -1412,11 +1414,12 @@ export async function docxToHwpx(bytes, { preview } = {}) { // preview: only to 
   const parts = {};
   for (const [name, data] of Object.entries(z)) if (!name.endsWith("/")) parts[name] = name === "mimetype" ? [data, { level: 0 }] : data;
   const warnings = [...doc.warnings];
+  if (doc.equations) warnings.unshift(`수식 ${doc.equations}개는 아직 옮기지 못해 빠졌습니다. 받은 파일에 직접 넣어야 합니다.`);
   if (doc.columns > 1) warnings.push(`${doc.columns}단 배치는 아직 옮기지 못해 1단으로 바뀝니다. 글은 모두 남지만 쪽 나눔이 달라질 수 있습니다.`);
   if (doc.skipped) warnings.push(`차트·도형 등 ${doc.skipped}개는 아직 HWPX로 옮기지 않습니다.`);
   if (doc.rotated) warnings.push(`돌린 글상자 ${doc.rotated}개는 한글에서 안의 글이 똑바로 서서 보입니다.`);
   // pictures: file in the DOCX -> N of its "imageN" in the HWPX
-  return { data: zipSync(parts), warnings, columns: doc.columns, pictures: new Map([...head.pics.items.keys()].map((file, k) => [file, k + 1])) };
+  return { data: zipSync(parts), warnings, columns: doc.columns, equations: doc.equations, pictures: new Map([...head.pics.items.keys()].map((file, k) => [file, k + 1])) };
 }
 
 // ---------- run-level formatting for kordoc's DOCX blocks ----------

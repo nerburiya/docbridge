@@ -625,7 +625,9 @@ export function readHwpx(bytes) {
     ];
     pages.push(...readPages(sec, page, ctx));
   }
-  return { ...toSections(pages), tabStep: ctx.tabStep || 4000, flat: ctx.flat.n, columns: ctx.columns };
+  // counted in the file: some of it is read twice
+  const equations = Object.keys(z).filter((k) => /^Contents\/section\d+\.xml$/.test(k)).reduce((sum, k) => sum + strFromU8(z[k]).split(/<hp:equation[\s>]/).length - 1, 0);
+  return { ...toSections(pages), tabStep: ctx.tabStep || 4000, flat: ctx.flat.n, columns: ctx.columns, equations };
 }
 
 // The paragraphs of a section, page by page as Hangul laid them out: a page starts at a page break
@@ -939,6 +941,7 @@ export async function hwpxToDocx(hwpx, opts = {}) {
   const ctx = { headings: (opts.headings || []).map((h) => ({ text: squash(h.text), level: h.level })), hi: 0 };
   const tw = (x) => Math.round(x * TW);
   const warnings = src.late ? [`문단 중간에서 시작하는 쪽 ${src.late}곳은 쪽 번호·머리말 설정(숨김, 새 번호, 바뀐 내용)을 그 쪽에 바로 적용하지 못했습니다.`] : [];
+  if (src.equations) warnings.unshift(`수식 ${src.equations}개는 아직 옮기지 못해 빠졌습니다. 받은 파일에 직접 넣어야 합니다.`);
   if (src.columns > 1) warnings.push(`${src.columns}단 배치는 아직 옮기지 못해 1단으로 바뀝니다. 글은 모두 남지만 쪽 나눔이 달라질 수 있습니다.`);
   if (src.flat) warnings.push(`도형 ${src.flat}개는 모양을 옮기지 못해 안의 글만 본문에 넣었습니다.`);
   // Hangul leaves the gap below a line and lets the one of the last line run off the page; Word puts most

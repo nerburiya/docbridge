@@ -81,6 +81,16 @@ const whole = (xml) => xml.replace(/<\/w:t><\/w:r><w:r>(?:<w:rPr>(?:(?!<\/w:rPr>
   check(got === "|2단|3단||2단", `columns are warned about: ${got}`);
 }
 
+// Equations are lost: say how many, once for a text box that is in the file twice
+{
+  const math = "<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>", docx = (body) => docxToHwpx(zipSync({ "word/document.xml": strToU8(`<w:document><w:body>${body}<w:p><w:r><w:t>글</w:t></w:r></w:p></w:body></w:document>`) }));
+  const none = await docx(""), some = await docx(`<w:p>${math}</w:p><w:p><m:oMathPara>${math}</m:oMathPara></w:p><mc:Fallback>${math}</mc:Fallback>`);
+  const z = unzipSync(none.data), name = "Contents/section0.xml";
+  z[name] = strToU8(strFromU8(z[name]).replace("<hp:t>글</hp:t>", '<hp:equation id="1"><hp:script>x</hp:script></hp:equation><hp:t>글</hp:t>'));
+  const got = [none, some, await hwpxToDocx(none.data), await hwpxToDocx(zipSync(z))].map((r) => r.warnings.filter((w) => w.startsWith("수식")).map((w) => w.slice(0, 5)).join()).join("|");
+  check(got === "|수식 2개||수식 1개", `equations are warned about: ${got}`);
+}
+
 // Pictures are found on the pages by their file: the order differs (a cell background comes last from kordoc), one in a
 // header is on every page, and of a file used more often than drawn each takes the nearest to the text before it
 {
