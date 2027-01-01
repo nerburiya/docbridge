@@ -37,6 +37,7 @@ function toast(msg) {
   t.textContent = msg; t.hidden = false;
   clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), Math.max(4000, msg.length * 120));
 }
+const turn = (id, on) => $(id).setAttribute("aria-pressed", $(id).classList.toggle("on", on)); // one choice in a row of them
 const busy = (on, text = "변환 중…") => { $("busy").hidden = !on; $("busytext").textContent = text; };
 const tabByKey = (k) => (k === "other" ? state.doc?.other : state.doc?.tabs.find((t) => t.key === k));
 const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
@@ -388,8 +389,8 @@ function showSingle() {
   $("print").hidden = !printable(tab);
   $("edit").hidden = !pages || paged.ext === "docx"; // a corrected DOCX would come back as HWPX
   $("edit").disabled = true; // until the pages are there
-  $("view-blocks").classList.toggle("on", !pages);
-  $("view-pages").classList.toggle("on", pages);
+  turn("view-blocks", !pages);
+  turn("view-pages", pages);
   $("tabnote").textContent = bits.join(" · ");
   const dl = $("download");
   dl.disabled = !tab.bytes;
@@ -549,9 +550,9 @@ for (const view of ["blocks", "pages", "over"]) $(`cmp-${view}`).addEventListene
 async function showCompare() {
   releaseUrls();
   const a = $("left").value, b = $("right").value, run = pagesRun, pages = state.compareView !== "blocks" && !!a && !!b, over = pages && state.compareView === "over";
-  $("cmp-blocks").classList.toggle("on", !pages);
-  $("cmp-pages").classList.toggle("on", pages && !over);
-  $("cmp-over").classList.toggle("on", over);
+  turn("cmp-blocks", !pages);
+  turn("cmp-pages", pages && !over);
+  turn("cmp-over", over);
   $("next").hidden = pages && !over;
   $("next").disabled = true;
   $("legend").hidden = pages;
@@ -631,8 +632,8 @@ for (const [from, to] of [["paneL", "paneR"], ["paneR", "paneL"]]) {
 // ---- mode switch ---------------------------------------------------------------
 function setMode(mode) {
   state.mode = mode;
-  $("mode-single").classList.toggle("on", mode === "single");
-  $("mode-compare").classList.toggle("on", mode === "compare");
+  turn("mode-single", mode === "single");
+  turn("mode-compare", mode === "compare");
   $("single").hidden = mode !== "single";
   $("compare").hidden = mode !== "compare";
   if (!state.doc) return;

@@ -6,7 +6,7 @@
   <title>문서 브릿지 — HWP · HWPX · DOCX 변환과 비교</title>
   <meta name="description" content="설치 없이 브라우저에서 HWP, HWPX, DOCX 문서를 열고 서로 변환해 나란히 비교합니다. 파일은 기기 밖으로 나가지 않습니다.">
   <meta name="color-scheme" content="light dark">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232f5bea'/%3E%3Cpath d='M8 21v-9h5v9M19 21v-9h5v9M13 15c2-3 4-3 6 0M6 21h20' fill='none' stroke='%23fff' stroke-width='2'/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231e6ef4'/%3E%3Cpath d='M8 21v-9h5v9M19 21v-9h5v9M13 15c2-3 4-3 6 0M6 21h20' fill='none' stroke='%23fff' stroke-width='2'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -21,7 +21,7 @@
       <button id="mode-single" class="seg on" type="button">한 화면</button>
       <button id="mode-compare" class="seg" type="button">나란히 비교</button>
     </div>
-    <button class="btn when-doc" type="button" data-pick="file">다른 문서 열기</button>
+    <button class="btn when-doc" type="button" data-pick="file">다른 문서 열기…</button>
     <a class="feedback" href="https://github.com/nerburiya/docbridge/issues/new?template=feedback.yml" target="_blank" rel="noopener" title="GitHub에 글을 남깁니다(계정 필요). 열어 둔 문서는 보내지 않습니다">의견 보내기</a>
     <input id="file" type="file" accept=".hwp,.hwpx,.docx" hidden>
   </header>
@@ -35,7 +35,7 @@
         <div class="flow" aria-hidden="true">
           <span>HWP</span><i>↔</i><span>HWPX</span><i>↔</i><span>DOCX</span><i>→</i><span class="pdf">PDF</span>
         </div>
-        <button class="btn pick" type="button" data-pick="file">파일 선택</button>
+        <button class="btn primary pick" type="button" data-pick="file">파일 선택…</button>
         <p>또는 문서를 여기에 끌어다 놓으세요 (.hwp · .hwpx · .docx)</p>
       </div>
       <ul class="facts">
@@ -66,7 +66,7 @@
             <button id="view-pages" class="seg on" type="button" title="처음 한 번 약 12MB를 내려받습니다. 문서는 서버로 보내지 않습니다">쪽 모양</button>
           </div>
           <button id="edit" class="btn" type="button" title="오타를 고치거나 빈칸을 채웁니다. 원본은 그대로 두고 수정본을 새로 만듭니다">고치기</button>
-          <button id="print" class="btn" type="button" title="인쇄 창에서 대상을 &quot;PDF로 저장&quot;으로 고르세요. 처음 한 번 약 12MB를 내려받습니다. 문서는 서버로 보내지 않습니다">PDF로 저장 · 인쇄</button>
+          <button id="print" class="btn" type="button" title="인쇄 창에서 대상을 &quot;PDF로 저장&quot;으로 고르세요. 처음 한 번 약 12MB를 내려받습니다. 문서는 서버로 보내지 않습니다">PDF로 저장 · 인쇄…</button>
           <button id="download" class="btn primary" type="button">내려받기</button>
         </div>
         <div id="editbar" class="toolbar" hidden>
@@ -90,7 +90,7 @@
           <select id="left" aria-label="왼쪽 문서"></select>
           <span class="vs">↔</span>
           <select id="right" aria-label="오른쪽 문서"></select>
-          <button class="btn" type="button" data-pick="other" title="수정한 문서처럼 다른 파일을 하나 더 열어 원본과 비교합니다">다른 파일과 비교</button>
+          <button class="btn" type="button" data-pick="other" title="수정한 문서처럼 다른 파일을 하나 더 열어 원본과 비교합니다">다른 파일과 비교…</button>
           <input id="other" type="file" accept=".hwp,.hwpx,.docx" hidden>
           <div class="modes" role="group" aria-label="비교 방식">
             <button id="cmp-pages" class="seg on" type="button" title="두 문서를 종이 모양으로 봅니다. 처음 한 번 약 12MB를 내려받습니다. 문서는 서버로 보내지 않습니다">쪽 모양</button>
@@ -110,8 +110,8 @@
       </div>
     </section>
 
-    <div id="busy" class="busy" hidden><div class="spinner"></div><span id="busytext">변환 중…</span></div>
-    <div id="toast" class="toast" hidden></div>
+    <div id="busy" class="busy" role="status" hidden><div class="spinner"></div><span id="busytext">변환 중…</span></div>
+    <div id="toast" class="toast" role="status" hidden></div>
   </main>
 
   <footer class="foot muted">
