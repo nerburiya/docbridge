@@ -486,6 +486,7 @@ async function comparePages(a, b, diffed) {
     `왼쪽 ${sides[0].imgs.length}쪽, 오른쪽 ${sides[1].imgs.length}쪽`,
     [a, b].some((t) => t.ext === "docx") && "DOCX는 HWPX로 바꾼 모양이라 쪽 나눔이 Word와 조금 다를 수 있습니다",
     marked ? "글과 그림이 달라진 곳을 쪽 위에 표시합니다. 크기나 간격은 \"겹쳐 보기\"에서 보입니다" : over ? "글이 비슷한 쪽끼리 흑백으로 겹칩니다. 조금만 밀려도 색이 보입니다" : "달라진 곳은 \"겹쳐 보기\"와 \"차이 보기\"에서 표시합니다",
+    [a, b].some((t) => t.warnings?.some((w) => w.includes("단 배치"))) && "다단 배치가 1단으로 바뀐 것은 차이로 세지 않습니다",
     lost && `${lost}곳은 쪽에서 자리를 찾지 못했습니다. "다음 차이"를 누르면 내용을 알려 줍니다`,
   ].filter(Boolean).join(" · ");
 }

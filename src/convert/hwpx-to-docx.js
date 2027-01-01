@@ -625,7 +625,7 @@ export function readHwpx(bytes) {
     ];
     pages.push(...readPages(sec, page, ctx));
   }
-  return { ...toSections(pages), tabStep: ctx.tabStep || 4000, flat: ctx.flat.n };
+  return { ...toSections(pages), tabStep: ctx.tabStep || 4000, flat: ctx.flat.n, columns: ctx.columns };
 }
 
 // The paragraphs of a section, page by page as Hangul laid them out: a page starts at a page break
@@ -640,7 +640,7 @@ function readPages(sec, page, ctx) {
     const blocks = readParas({ kids: [p] }, ctx);
     const lines = kids(kid(p, "hp:linesegarray"), "hp:lineseg").map((l) => ({ top: n(l, "vertpos"), bottom: n(l, "vertpos") + n(l, "vertsize") }));
     const col = kids(p, "hp:run").flatMap((r) => kids(r, "hp:ctrl")).map((c) => kid(c, "hp:colPr")).find(Boolean);
-    if (col) cols = n(col, "colCount");
+    if (col) { cols = n(col, "colCount"); ctx.columns = Math.max(ctx.columns || 1, cols); }
     if (!pages.length || at(p, "pageBreak") === "1") turn(true);
     // the next column goes back up too
     else if (cols < 2 && last && lines[0] && (lines[0].top < last.top || last.bottom > bodyH)) turn(lines[0].top <= (blocks[0]?.pp?.prev || 0));
@@ -939,6 +939,7 @@ export async function hwpxToDocx(hwpx, opts = {}) {
   const ctx = { headings: (opts.headings || []).map((h) => ({ text: squash(h.text), level: h.level })), hi: 0 };
   const tw = (x) => Math.round(x * TW);
   const warnings = src.late ? [`문단 중간에서 시작하는 쪽 ${src.late}곳은 쪽 번호·머리말 설정(숨김, 새 번호, 바뀐 내용)을 그 쪽에 바로 적용하지 못했습니다.`] : [];
+  if (src.columns > 1) warnings.push(`${src.columns}단 배치는 아직 옮기지 못해 1단으로 바뀝니다. 글은 모두 남지만 쪽 나눔이 달라질 수 있습니다.`);
   if (src.flat) warnings.push(`도형 ${src.flat}개는 모양을 옮기지 못해 안의 글만 본문에 넣었습니다.`);
   // Hangul leaves the gap below a line and lets the one of the last line run off the page; Word puts most
   // of it above and needs all of it on the page. Move the body up by the usual gap so as many lines fit.

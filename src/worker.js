@@ -104,6 +104,7 @@ async function open(id, name, bytes) {
       try {
         const r = await docxToHwpx(bytes);
         numbered.set(tabs[0], r.pictures);
+        if (r.columns > 1) tabs[0].warnings.push(`이 화면에서는 ${r.columns}단 배치가 1단으로 보입니다. 원본 파일은 그대로입니다.`); // its pages are those of the HWPX
         return { bytes: r.data, warnings: r.warnings, note: "서식 보존 변환(docbridge)" };
       } catch (e) {
         return {

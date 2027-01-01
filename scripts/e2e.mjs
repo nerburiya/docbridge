@@ -70,6 +70,17 @@ const check = (ok, msg) => { console.log(`${ok ? "  ok  " : "  FAIL"} ${msg}`); 
 // Text of a DOCX part without the breaks between runs: words and widened spaces are runs of their own
 const whole = (xml) => xml.replace(/<\/w:t><\/w:r><w:r>(?:<w:rPr>(?:(?!<\/w:rPr>).)*<\/w:rPr>)?<w:t[^>]*>/g, "");
 
+// Columns are not carried over yet: say so, in both directions, and only then
+{
+  const docx = async (cols) => docxToHwpx(zipSync({ "word/document.xml": strToU8(`<w:document><w:body><w:p><w:r><w:t>왼쪽 단</w:t></w:r></w:p><w:sectPr>${cols}</w:sectPr></w:body></w:document>`) }));
+  const said = (r) => r.warnings.filter((w) => w.includes("단 배치")).map((w) => w.slice(0, 2)).join();
+  const one = await docx('<w:cols w:space="425"/>'), two = await docx('<w:cols w:num="2" w:space="425"/>'), wide = await docx('<w:cols w:equalWidth="0"><w:col w:w="2000"/><w:col w:w="3000"/><w:col w:w="2000"/></w:cols>');
+  const z = unzipSync(one.data), name = "Contents/section0.xml";
+  z[name] = strToU8(strFromU8(z[name]).replace('colCount="1"', 'colCount="2"'));
+  const got = [one, two, wide, await hwpxToDocx(one.data), await hwpxToDocx(zipSync(z))].map(said).join("|");
+  check(got === "|2단|3단||2단", `columns are warned about: ${got}`);
+}
+
 // Pictures are found on the pages by their file: the order differs (a cell background comes last from kordoc), one in a
 // header is on every page, and of a file used more often than drawn each takes the nearest to the text before it
 {
